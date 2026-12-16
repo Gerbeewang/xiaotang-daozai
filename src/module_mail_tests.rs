@@ -5,7 +5,7 @@ use crate::{app::{Cmd,MAIL_PAGE},mail::{self,Account,Item,Provider}};
 fn mail_module_closes_reader_and_clears_pending_requests() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    let account=Account{email:"reader@qq.com".into(),provider:Provider::Qq,custom:None,enabled:true,use_windows_proxy:false};
+    let account=Account{email:"reader@qq.com".into(),provider:Provider::Qq,custom:None,enabled:true};
     let item=Item{
         account:account.email.clone(),from:"发件人".into(),subject:"测试邮件".into(),uid:42,
         time:"09:41".into(),received_unix:None,code:Some("482913".into()),html:"".into(),
@@ -46,7 +46,7 @@ fn mail_module_closes_reader_and_clears_pending_requests() {
 fn mail_module_hides_its_bell_and_keeps_other_notifications() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    let account=Account{email:"bell@qq.com".into(),provider:Provider::Qq,custom:None,enabled:true,use_windows_proxy:false};
+    let account=Account{email:"bell@qq.com".into(),provider:Provider::Qq,custom:None,enabled:true};
     let item=Item{
         account:account.email.clone(),from:"发件人".into(),subject:"新邮件".into(),uid:1,
         time:"09:41".into(),received_unix:None,code:None,html:"".into(),

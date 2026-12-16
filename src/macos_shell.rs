@@ -57,6 +57,7 @@ pub struct Shell {
     system_state: system::Snapshot,
     system_ready: bool,
     system_rx: std::sync::mpsc::Receiver<system::Observation>,
+    bt_service: Option<daozai::bt::Service>,
     bt: Vec<daozai::bt::Device>,
     bt_ready: bool,
     receivers: Vec<daozai::bt::Device>,
@@ -140,6 +141,7 @@ impl Shell {
             system_state,
             system_ready: false,
             system_rx,
+            bt_service: None,
             bt: Vec::new(),
             bt_ready: false,
             receivers: Vec::new(),
@@ -168,6 +170,18 @@ impl Shell {
 
     /// 按模块开关启停后台服务：关闭的模块不保留任何线程，重新开启时从头对齐配置。
     fn reconcile_modules(&mut self, ctx: &egui::Context) {
+        let wireless_on = self.app.module_on(app::BLUETOOTH_PAGE);
+        if wireless_on != self.bt_service.is_some() {
+            self.bt_service = wireless_on.then(|| daozai::bt::spawn(Default::default()));
+            self.bt.clear();
+            self.bt_ready = false;
+        }
+        if let Some(service) = &self.bt_service {
+            while let Ok(devices) = service.rx.try_recv() {
+                self.bt = devices;
+                self.bt_ready = true;
+            }
+        }
         let mail_on = self.app.module_on(app::MAIL_PAGE);
         if mail_on != self.mail.is_some() {
             self.mail = mail_on.then(daozai::mail::Service::start);
@@ -335,6 +349,7 @@ impl Shell {
             volume: self.system_state.volume,
             bt: self.bt.clone(),
             bt_ready: self.bt_ready,
+            bt_error: self.bt_service.as_ref().and_then(daozai::bt::Service::error),
             receivers: self.receivers.clone(),
             screen,
             backdrop: None,
@@ -736,6 +751,11 @@ impl eframe::App for Shell {
                     system::toggle_mute();
                     self.volume_quiet = PollClock::now();
                 }
+                Cmd::CopyCode(text) => {
+                    if !daozai::clipboard::copy_code(&text) {
+                        self.app.say(daozai::tr!("复制失败，请重试", "Couldn't copy. Try again."));
+                    }
+                }
                 Cmd::Copy(text) => {
                     ctx.copy_text(text);
                     self.app.say(daozai::tr!("已复制", "Copied"));
@@ -851,37 +871,65 @@ impl eframe::App for Shell {
 }
 
 
-/// 单实例：岛仔已经在运行时返回 false。
-///
-/// 用数据目录下的锁文件记录进程号；进程已退出时接管锁。
-fn single_instance() -> bool {
-    let path = daozai::model::config_dir().join("daozai.lock");
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return true;
-        }
-    }
-    let read_pid = |path: &std::path::Path| -> Option<u32> {
-        std::fs::read_to_string(path).ok()?.trim().parse::<u32>().ok()
-    };
-    if let Some(pid) = read_pid(&path) {
-        if pid != std::process::id() && process_alive(pid) {
-            return false;
-        }
-    }
-    std::fs::write(&path, std::process::id().to_string()).is_ok()
+enum Instance {
+    Primary(std::fs::File),
+    Existing(Option<libc::pid_t>),
 }
 
-/// 进程是否还在运行。
-fn process_alive(pid: u32) -> bool {
-    // `kill -0` 只探测进程是否存在，不发送信号。
-    std::process::Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+/// 旧版只写 PID。系统可能已把该号码分给其他程序，此时允许接管。
+fn legacy_instance(pid: libc::pid_t) -> bool {
+    if pid <= 0 || pid == std::process::id() as libc::pid_t { return false; }
+    let mut name = [0_u8; 64];
+    // SAFETY: 缓冲区可写，长度按字节传入；只读取指定进程的名称。
+    let len = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+    len > 0 && name.split(|&byte| byte == 0).next() == Some(b"daozai".as_slice())
+}
+
+/// 同一目录只允许一个进程写入。始终锁住同一个文件，退出时由系统释放锁。
+fn single_instance(directory: &std::path::Path) -> std::io::Result<Instance> {
+    use std::fs::{OpenOptions, TryLockError};
+    use std::io::{Read, Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::create_dir_all(directory)?;
+    let mut file = OpenOptions::new()
+        .read(true).write(true).create(true).truncate(false)
+        .custom_flags(libc::O_NOFOLLOW).open(directory.join("daozai.lock"))?;
+    let acquired = match file.try_lock() {
+        Ok(()) => true,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(error)) => return Err(error),
+    };
+    let mut content = Vec::new();
+    (&file).take(32).read_to_end(&mut content)?;
+    let pid = std::str::from_utf8(&content).ok()
+        .and_then(|s| s.trim().parse::<libc::pid_t>().ok()).filter(|&p| p > 0);
+    if !acquired || pid.is_some_and(legacy_instance) {
+        return Ok(Instance::Existing(pid));
+    }
+    file.rewind()?;
+    file.set_len(0)?;
+    write!(file, "{}", std::process::id())?;
+    Ok(Instance::Primary(file))
+}
+
+#[cfg(test)]
+#[test]
+fn instance_lock_is_exclusive_and_recovers_stale_pids() {
+    let directory = std::env::temp_dir().join(format!("daozai-instance-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("daozai.lock");
+    // 锁文件可能记录了已被系统重新分配给其他程序的 PID。
+    let mut other = std::process::Command::new("/bin/sleep").arg("0.2").spawn().unwrap();
+    std::fs::write(&path, other.id().to_string()).unwrap();
+    let Instance::Primary(lock) = single_instance(&directory).unwrap() else { panic!("未接管旧锁") };
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), std::process::id().to_string());
+    assert!(matches!(single_instance(&directory).unwrap(), Instance::Existing(Some(pid)) if pid == std::process::id() as libc::pid_t));
+    drop(lock);
+    assert!(matches!(single_instance(&directory).unwrap(), Instance::Primary(_)));
+    other.wait().unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
 }
 
 /// 本地时间：`HH:MM:SS`、`YYYY-MM-DD`、顶栏日期。
@@ -906,11 +954,16 @@ fn local_now() -> (String, String, String) {
 /// 启动岛仔。
 pub fn run() -> eframe::Result<()> {
     diagnostics::wait_for_previous_instance();
-    if !single_instance() {
-        // 已有实例在跑：把它带到前台，本次启动到此为止。
-        window::activate_existing();
-        return Ok(());
-    }
+    // 文件句柄必须保留到事件循环退出。锁文件仍只写十进制 PID，兼容旧版。
+    let _instance = match single_instance(&daozai::model::config_dir())
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
+    {
+        Instance::Primary(lock) => lock,
+        Instance::Existing(pid) => {
+            if let Some(pid) = pid { window::activate_existing(pid); }
+            return Ok(());
+        }
+    };
     window::set_accessory();
     diagnostics::startup("初始化图形窗口");
     let viewport = egui::ViewportBuilder::default()

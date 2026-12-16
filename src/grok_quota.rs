@@ -1,12 +1,12 @@
 //! Grok Bot 周额度。凭据与接口映射参考 ai-usagebar，浏览器授权参考 gbu。
-//! 原客户端登录文件只读；独立授权保存在 Windows 凭据管理器。
+//! 旧版登录记录及额度解析。
 use super::{Account,Snapshot,Window};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD,Engine};
 use ring::{digest,rand::{SecureRandom,SystemRandom}};
 #[cfg(test)] use base64::engine::general_purpose::STANDARD;
 #[cfg(test)] use ring::aead;
 use serde_json::{json,Value};
-use std::{fs,io::Read,path::{Path,PathBuf},sync::{mpsc,Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use std::{fs,io::Read,path::Path,sync::{mpsc,Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 
 const BACKEND:&str="https://api2.cursor.sh";
 const CLIENT_ID:&str="KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
@@ -23,8 +23,6 @@ pub fn parse(v:&Value)->Result<Snapshot,String>{
     let plan=plan_keys.iter().find_map(|key|v[key].as_str().filter(|s|!s.trim().is_empty())).unwrap_or_default().to_owned();
     Ok(Snapshot{plan,at:chrono::Utc::now().timestamp(),windows:vec![Window{label:if unified{"共享周额度"}else{"本周"}.into(),seconds,remaining:(100.0-used) as f32,reset,amount:None}],extra:vec![],..Default::default()})
 }
-
-pub fn native_path()->Option<PathBuf>{std::env::var_os("APPDATA").map(|p|PathBuf::from(p).join("Grok Bot/sand-secrets.json")).filter(|p|p.is_file())}
 
 pub struct Profile {pub slot:String,pub label:String}
 fn accounts(raw:&[u8])->Result<(Option<String>,serde_json::Map<String,Value>),String>{

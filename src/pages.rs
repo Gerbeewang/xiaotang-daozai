@@ -1371,7 +1371,7 @@ impl App {
         let glassy=self.glassy();
         if self.mail.accounts.is_empty() {
             c.text(42.0, 60.0, crate::tr!("还没有邮箱", "No email accounts"), 13.0, W::Bold, theme::WHITE, H::Left);
-            let hint = c.fit(crate::tr!("当前 Mac 版暂不支持连接邮箱和收信。", "Mail connections are unavailable on this Mac version."), 10.5, W::Regular, 344.0);
+            let hint = c.fit(crate::tr!("在设置中添加邮箱，授权码保存在 Mac 钥匙串中。", "Add an account in Settings. App passwords use Keychain."), 10.5, W::Regular, 344.0);
             c.text(42.0, 77.0, &hint, 10.5, W::Regular, theme::GRAY, H::Left);
             let (go, gc) = paint::material_capsule(c,42.0,88.0,84.0,26.0,"mail-setup",theme::BTN,theme::BTN_HOVER,
                 glassy.then_some((self.glass_controls_ready(),0.16,0.42)),
@@ -1418,7 +1418,7 @@ impl App {
             c.text(46.0,108.0,if hidden{crate::tr!("已隐藏 · 点击查看", "Click to reveal")}else{crate::tr!("点击复制", "Click to copy")},10.5,W::Regular,theme::DIM,H::Left);
             c.text(166.0,108.0,item.time.rsplit(' ').next().unwrap_or(&item.time),10.0,W::Regular,theme::GRAY,H::Right);
             c.hit(42.0,38.0,128.0,16.0,"mail-code-source").on_hover_text(crate::tr!("来自：{from}\n{subject}\n收件邮箱：{account}\n{time}", "From: {from}\n{subject}\nTo: {account}\n{time}"; from=item.from,subject=item.subject,account=item.account,time=item.time));
-            if c.hit(40.0,56.0,132.0,38.0,("mail-code",item.uid)).on_hover_text(crate::tr!("复制 {from} 的验证码", "Copy code from {from}"; from=item.from)).clicked(){if hidden{self.reveal_mail_code(raw);}else{cmds.push(Cmd::Copy(value.to_string()));self.code_copied(value);}}
+            if c.hit(40.0,56.0,132.0,38.0,("mail-code",item.uid)).on_hover_text(crate::tr!("复制 {from} 的验证码", "Copy code from {from}"; from=item.from)).clicked(){if hidden{self.reveal_mail_code(raw);}else{cmds.push(Cmd::CopyCode(value.to_string()));self.code_copied(value);}}
         }
         use crate::mail_manage::{Action,Folder};
         let folder=self.mail.manage.folder();let trash=folder==Folder::Trash;
@@ -1640,7 +1640,7 @@ impl App {
             c.text(46.0 + w + 6.0, y, crate::tr!("点击复制", "Click to copy"), 10.5, W::Regular, theme::DIM, H::Left);
             let hit = c.hit(42.0, y - 14.0, w + 14.0 + c.text_w(crate::tr!("点击复制", "Click to copy"), 10.5, W::Regular), 24.0, ("mail-detail-code", item.uid));
             if hit.clicked() {
-                cmds.push(Cmd::Copy(code.clone()));
+                cmds.push(Cmd::CopyCode(code.clone()));
                 self.code_copied(code);
             }
         }

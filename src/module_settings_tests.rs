@@ -100,8 +100,8 @@ fn disabled_module_settings_dismiss_existing_popups_and_allow_reenabling() {
         draw_page_management(&mut h,vec![]);
         assert!(page_management_text_rects(&h,"打开").next().is_some(),"开启后应可打开功能页：{page}");
         if page==MAIL_PAGE {
-            assert!(page_management_text_rects(&h,"邮箱连接暂不可用").next().is_some());
-            assert!(page_management_text_rects(&h,"＋ 添加邮箱").next().is_none());
+            assert!(page_management_text_rects(&h,"邮箱连接暂不可用").next().is_none());
+            assert!(page_management_text_rects(&h,"＋ 添加邮箱").next().is_some());
         }
     }
 }

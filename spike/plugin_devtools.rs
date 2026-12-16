@@ -24,11 +24,6 @@ impl ScriptLogs {
         }
     }
 
-    #[cfg(windows)]
-    pub(super) fn snapshot(&self) -> Vec<String> {
-        let history = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        history.iter().rev().cloned().collect()
-    }
 }
 
 #[derive(Default)]
@@ -131,18 +126,6 @@ impl LocalPlugins {
         self.devtools.next_poll.is_some()
     }
 
-    #[cfg(windows)]
-    pub(super) fn set_watch_files(&mut self, enabled: bool) {
-        if self.watch_files_enabled() == enabled {
-            return;
-        }
-        self.devtools.next_poll = enabled.then(Instant::now);
-        self.devtools.watches.clear();
-        if enabled {
-            self.poll_local_reloads(Instant::now());
-        }
-    }
-
     pub(super) fn poll_local_reloads(&mut self, now: Instant) {
         if self.devtools.next_poll.is_none_or(|next| now < next) {
             return;
@@ -196,20 +179,11 @@ impl LocalPlugins {
             record.source_grant = None;
         }
         record.values = package.settings_values(&record.values);
-        #[cfg(windows)]
-        {
-            record.device_use_granted &= package.manifest.declares_device_use();
-            record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
-            record.selection_shortcut = None;
-        }
         record.package = Some(package);
         if !record.package.as_ref().unwrap().manifest.has_capability("quota.read") {
             record.quota_accounts.clear();
         }
         record.launch_apps.clear();
-        #[cfg(windows)]
-        self.put_source_update(id, record)?;
-        #[cfg(not(windows))]
         self.put(id, record)?;
         self.forget_view(id);
         self.restore_pins();
@@ -366,40 +340,3 @@ fn script_location(stack: &str) -> Option<(u32, u32)> {
         Some((line.parse().ok()?, col.parse().ok()?))
     })
 }
-
-#[cfg(windows)]
-pub(super) fn capability_report(manifest: &Value) -> String {
-    let runtime = manifest["runtime"].as_str().unwrap_or("");
-    let mut report = String::from("能力自检");
-    for name in manifest["capabilities"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        let state = match capabilities::find(name) {
-            Some(capability) if capability.runtime == "*" || capability.runtime == runtime => {
-                match name {
-                    "appearance.material" if !cfg!(feature = "sdk-material") => "未支持",
-                    "settings"
-                    | "card"
-                    | "calendar.marker"
-                    | "storage"
-                    | "timer"
-                    | "appearance.material"
-                    | "mail.view"
-                    | "navigation.shortcuts"
-                    | "wireless.receivers" => "可用",
-                    _ => "实验",
-                }
-            }
-            _ => "未支持",
-        };
-        report.push_str(&format!("\n  {name} · {state}"));
-    }
-    report
-}
-
-#[cfg(all(test, windows))]
-#[path = "plugin_devtools_tests.rs"]
-mod tests;

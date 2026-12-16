@@ -1,4 +1,4 @@
-//! WorkBuddy 官方客户端积分汇总，浏览器授权连接。
+//! WorkBuddy 个人账号积分。连接时只读本机客户端，配置仅保留账号标识和备注。
 use super::{Account,Snapshot};
 use serde_json::Value;
 use std::{io::Read,sync::mpsc,time::Duration};
@@ -105,23 +105,29 @@ fn with_transport_retry<T>(agent:&ureq::Agent,origin:&str,request:impl Fn(&ureq:
         .resolver(move |name:&str|if name==endpoint{Ok(ips.clone())}else{Err(std::io::Error::other("官网地址不匹配"))}).build();
     request(&direct)
 }
-// 只读取客户端当前会话；未知加密格式交给独立官网登录，不改写客户端文件。
+// 只读取客户端当前会话，不改写客户端文件。
 fn local_snapshot(agent:&ureq::Agent,expected:Option<&str>)->Result<(String,Snapshot),String>{
-    let base=std::env::var_os("LOCALAPPDATA").ok_or("未找到本机用户目录")?;
-    let path=std::path::PathBuf::from(base).join("CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info");
+    let path=super::user_home().ok_or("未找到本机用户目录")?
+        .join("Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info");
+    local_snapshot_at(agent,expected,&path)
+}
+fn local_snapshot_at(agent:&ureq::Agent,expected:Option<&str>,path:&std::path::Path)->Result<(String,Snapshot),String>{
     if path.with_extension("info.logged-out").exists(){return Err("WorkBuddy 客户端已退出登录".into());}
-    let raw=std::fs::read(&path).map_err(|_|"未找到 WorkBuddy 客户端登录")?;
+    let raw=std::fs::read(path).map_err(|_|"未找到 WorkBuddy 客户端登录")?;
     let root:Value=serde_json::from_slice(&raw).map_err(|_|"无法读取 WorkBuddy 客户端登录")?;
-    let uid=root.pointer("/account/uid").and_then(Value::as_str).ok_or("客户端尚未登录")?;
+    let uid=root.pointer("/account/uid").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or("客户端尚未登录")?;
     let id=slot(uid);
     if expected.is_some_and(|s|s!=id){return Err("客户端当前账号与已绑定账号不同".into());}
     if root.pointer("/account/isCurrentOneIdEnterprise")==Some(&Value::Bool(true)){return Err("请使用 WorkBuddy 个人账号".into());}
-    let token=root.pointer("/auth/accessToken").and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or("客户端登录已加密，请通过官网连接")?;
+    let token=root.pointer("/auth/accessToken").and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or("无法读取客户端登录，请在 WorkBuddy 官网查看用量")?;
     let domain=root.pointer("/auth/domain").and_then(Value::as_str).unwrap_or_default();
     let response=agent.post("https://www.codebuddy.cn/billing/meter/get-user-resource-summary")
         .set("Authorization",&format!("Bearer {token}")).set("X-User-Id",uid).set("X-Domain",domain)
         .set("Content-Type","application/json").send_string("{}").map_err(|_|"暂时无法使用客户端登录查询积分")?;
     let value:Value=serde_json::from_reader(response.into_reader().take(2*1024*1024)).map_err(|_|"客户端积分响应无效")?;
+    if path.with_extension("info.logged-out").exists() || std::fs::read(path).ok().as_deref()!=Some(raw.as_slice()){
+        return Err("WorkBuddy 登录信息已变化，请刷新额度".into());
+    }
     Ok((id,parse(&value)?))
 }
 fn refresh_auth(agent:&ureq::Agent,session:&Session)->Result<Auth,Failure>{
@@ -145,8 +151,11 @@ fn refresh_auth(agent:&ureq::Agent,session:&Session)->Result<Auth,Failure>{
     Ok(next)
 }
 pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
-    let id=account.slot.as_deref().ok_or(("请连接 WorkBuddy 浏览器账号".into(),0))?;
-    if let Ok((_,snapshot))=local_snapshot(agent,Some(id)){return Ok(snapshot);}
+    let id=account.slot.as_deref().ok_or(("请连接本机 WorkBuddy".into(),0))?;
+    let local_error=match local_snapshot(agent,Some(id)){
+        Ok((_,snapshot))=>return Ok(snapshot),
+        Err(error)=>error,
+    };
     let path=session_path(id).map_err(|e|(e,0))?;
     match std::fs::read(&path){
         Ok(bytes)=>{
@@ -173,7 +182,7 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
                 Err(e)=>return Err((e.message(),30))
             }
         },
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Err((local_error,30)),
         Err(_)=>return Err(("无法读取已保存的 WorkBuddy 会话".into(),30))
     }
     Err(("WorkBuddy 登录已过期或尚未连接，请点击重新连接".into(),60))
@@ -182,15 +191,63 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
 pub struct Connected {pub slot:String,pub label:String,pub snapshot:Snapshot}
 pub struct Connect {rx:mpsc::Receiver<Result<Connected,String>>}
 impl Connect {
-    pub fn start(_alias:String,_expected:Option<String>)->Self{
+    pub fn start(alias:String,expected:Option<String>)->Self{
         let(tx,rx)=mpsc::channel();
-        let _=tx.send(Err("当前版本暂不支持 WorkBuddy 登录".into()));
+        std::thread::spawn(move||{
+            let result=local_snapshot(&super::http_agent(),expected.as_deref()).map(|(slot,snapshot)|{
+                let label=if alias.trim().is_empty(){"WorkBuddy".to_owned()}else{alias.trim().to_owned()};
+                Connected{slot,label,snapshot}
+            });
+            let _=tx.send(result);
+        });
         Self{rx}
     }
-    pub fn poll(&self)->Option<Result<Connected,String>>{self.rx.try_recv().ok()}
+    pub fn poll(&self)->Option<Result<Connected,String>>{
+        match self.rx.try_recv(){
+            Ok(result)=>Some(result),
+            Err(mpsc::TryRecvError::Empty)=>None,
+            Err(mpsc::TryRecvError::Disconnected)=>Some(Err("WorkBuddy 连接已中断，请重试".into())),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn ready_test()->Self{
+        let(tx,rx)=mpsc::channel();
+        tx.send(Ok(Connected{slot:slot("fixture"),label:"WorkBuddy".into(),snapshot:Snapshot::default()})).unwrap();
+        Self{rx}
+    }
 }
 #[cfg(test)]mod tests{
     use super::*;use serde_json::json;
+    #[test]
+    fn local_workbuddy_only_queries_the_bound_personal_account(){
+        let dir=std::env::temp_dir().join(format!("daozai-workbuddy-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("workbuddy-desktop-ai.info");
+        let signed_out=path.with_extension("info.logged-out");
+        let blocked=ureq::AgentBuilder::new().middleware(|_:ureq::Request,_:ureq::MiddlewareNext|panic!("无效账号不应发请求")).build();
+        let fixture=json!({"account":{"uid":"fixture"},"auth":{"accessToken":"synthetic"}}).to_string();
+        std::fs::write(&path,&fixture).unwrap();
+        assert!(local_snapshot_at(&blocked,Some("other"),&path).unwrap_err().contains("不同"));
+        std::fs::write(&signed_out,"").unwrap();
+        assert!(local_snapshot_at(&blocked,None,&path).unwrap_err().contains("退出"));
+        std::fs::remove_file(&signed_out).unwrap();
+        let agent=ureq::AgentBuilder::new().middleware(|request:ureq::Request,_:ureq::MiddlewareNext|{
+            assert_eq!(request.url(),"https://www.codebuddy.cn/billing/meter/get-user-resource-summary");
+            assert_eq!(request.header("X-User-Id"),Some("fixture"));
+            assert_eq!(request.header("Authorization"),Some("Bearer synthetic"));
+            ureq::Response::new(200,"OK",r#"{"code":0,"data":{"Packages":[{"CycleRemainCapacity":"37"}]}}"#)
+        }).build();
+        let (id,snapshot)=local_snapshot_at(&agent,Some(&slot("fixture")),&path).unwrap();
+        assert_eq!(id,slot("fixture"));
+        assert_eq!(snapshot.credits.unwrap().remaining,37.0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),fixture);
+        let switched=ureq::AgentBuilder::new().middleware(move|_:ureq::Request,_:ureq::MiddlewareNext|{
+            std::fs::write(&signed_out,"").unwrap();
+            ureq::Response::new(200,"OK",r#"{"code":0,"data":{"Packages":[]}}"#)
+        }).build();
+        assert!(local_snapshot_at(&switched,None,&path).unwrap_err().contains("变化"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn workbuddy_old_cookie_sessions_remain_readable(){
         let session:Session=serde_json::from_value(json!({"origin":"https://www.codebuddy.cn","ua":"test","cookie":"session=test"})).unwrap();

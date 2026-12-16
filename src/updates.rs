@@ -369,7 +369,7 @@ mod tests {
     #[test]
     #[ignore = "发布后通过公开 GitHub API 验证本仓库最新版与 Mac 安装包"]
     fn live_update_check() {
-        let release = check("0.0.0").unwrap().expect("missing stable release");
+        let release = check("0.6.78").unwrap().expect("missing stable upgrade for v0.6.78");
         assert!(release.dmg.is_some(), "missing DMG for {}", release.tag);
         assert!(version(&release.tag) >= version(CURRENT));
         println!("{} {}", release.tag, release.dmg.unwrap());

@@ -170,7 +170,7 @@ pub fn preview(text: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-pub use crate::macos::clipboard::{copy_history, watch, Watcher};
+pub use crate::macos::clipboard::{copy_code, copy_history, watch, Watcher};
 
 #[cfg(not(target_os = "macos"))]
 pub struct Watcher;

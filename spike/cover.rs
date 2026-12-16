@@ -84,34 +84,11 @@ pub(super) fn open_plain_file(path: &Path, message: &str) -> Result<fs::File> {
 
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
-    }
     let file = options.open(path)?;
     if !is_plain_file(&file)? {
         return Err(fail(message));
     }
     Ok(file)
-}
-
-#[cfg(windows)]
-fn is_plain_file(file: &fs::File) -> Result<bool> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-            FILE_ATTRIBUTE_REPARSE_POINT,
-        },
-    };
-
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }?;
-    let forbidden = FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0;
-    Ok(info.dwFileAttributes & forbidden == 0 && info.nNumberOfLinks == 1)
 }
 
 #[cfg(unix)]

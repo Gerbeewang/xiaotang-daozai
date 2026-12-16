@@ -758,9 +758,6 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
 
 fn validate_material(package: &Package) -> Result<()> {
     if package.manifest.is_material() {
-        #[cfg(all(windows, feature = "sdk-material"))]
-        crate::material::validate_plugin_shader(&package.source).map_err(|error| fail(&error))?;
-        #[cfg(not(all(windows, feature = "sdk-material")))]
         return Err(fail("当前版本未启用 GPU 材质支持"));
     }
     Ok(())
@@ -977,50 +974,54 @@ fn temporary_sibling(path: &Path) -> PathBuf {
 }
 
 fn move_new(tmp: &Path, path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::{HRESULT, PCWSTR};
-    use windows::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
-        Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH},
-    };
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
-    let source: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(source.as_ptr()),
-            PCWSTR(destination.as_ptr()),
-            MOVEFILE_WRITE_THROUGH,
-        )
+    let source = CString::new(tmp.as_os_str().as_bytes())?;
+    let target = CString::new(path.as_os_str().as_bytes())?;
+    // 文件和目录都需要原子提交，已存在的目标不可覆盖。
+    if unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
-    .map_err(|error| {
-        if error.code() == HRESULT::from_win32(ERROR_ALREADY_EXISTS.0)
-            || error.code() == HRESULT::from_win32(ERROR_FILE_EXISTS.0)
-        {
-            io::Error::new(io::ErrorKind::AlreadyExists, error)
-        } else {
-            io::Error::other(error)
-        }
-    })
 }
 
 pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = target_path(path)?;
+    let directory = File::open(path.parent().ok_or_else(|| io::Error::other("缺少父目录"))?)?;
+    write_new_at(&directory, &path, bytes)
+}
+
+// 所有写入、改名和清理都以同一目录句柄为准，避免保存中途父目录被替换。
+pub(super) fn write_new_at(directory: &File, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
+
+    let dir = directory.as_raw_fd();
+    let name = path.file_name().ok_or_else(|| io::Error::other("缺少文件名"))?;
+    let target = CString::new(name.as_bytes())?;
     let (tmp, mut file) = loop {
-        let tmp = temporary_sibling(&path);
-        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(file) => break (tmp, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+        let tmp = CString::new(temporary_sibling(Path::new(name)).as_os_str().as_bytes())?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(dir, tmp.as_ptr(), flags, 0o600) };
+        if fd >= 0 {
+            break (tmp, unsafe { File::from_raw_fd(fd) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
         }
     };
-
-    // 版本文件只在完整写盘后出现，移动时保留已存在的目标。
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    let result = result.and_then(|_| move_new(&tmp, &path));
+    let result = result.and_then(|_| {
+        if unsafe { libc::renameatx_np(dir, tmp.as_ptr(), dir, target.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    });
     if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        unsafe { libc::unlinkat(dir, tmp.as_ptr(), 0); }
     }
     result
 }
@@ -1204,12 +1205,6 @@ pub(in crate::sdk_spike) fn author_command(args: &[OsString]) -> Option<ExitCode
         return None;
     }
 
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn AttachConsole(process_id: u32) -> i32;
-    }
-    // Windows 图形程序的显式作者命令与父终端共用控制台。
-    unsafe { AttachConsole(u32::MAX) };
     let result = match (operation, &args[2..]) {
         ("--plugin-test", [manifest]) => test_project(Path::new(manifest), None),
         ("--plugin-test", [manifest, flag, mock]) if flag == "--input" => {

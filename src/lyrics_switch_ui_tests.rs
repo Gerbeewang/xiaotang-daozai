@@ -56,7 +56,7 @@ fn music_page_applies_only_the_selected_lyrics_palette() {
     h.app.plugins.enable(id, true).unwrap();
     h.app.show_page(crate::app::MUSIC_PAGE);
     showing(
-        &mut h, &song("QQMusic.exe", "试听", "验收", 180.0),
+        &mut h, &song("com.apple.Music", "试听", "验收", 180.0),
         "[00:05]当前歌词\n[00:09]下一句歌词",
     );
     h.hover(H::local(250.0, 65.0), 0.65);
@@ -82,15 +82,15 @@ fn music_page_applies_only_the_selected_lyrics_palette() {
 fn switching_songs_clears_old_lyrics_immediately_even_while_a_request_is_running(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
     let (release,id)=busy(&mut h);
-    showing(&mut h,&song("QQMusic.exe","旧歌","歌手",200.0),"[00:01]旧歌词\n[00:05]第二句");
+    showing(&mut h,&song("com.apple.Music","旧歌","歌手",200.0),"[00:01]旧歌词\n[00:05]第二句");
     assert_eq!(h.app.island_lyric().map(|(_,line)|line),Some("第二句"));
     let (late,rx)=std::sync::mpsc::channel();h.app.ly.rx=Some(rx);
-    h.media=song("QQMusic.exe","新歌","歌手",180.0);h.frame(vec![]);
+    h.media=song("com.apple.Music","新歌","歌手",180.0);h.frame(vec![]);
     assert!(h.app.ly.lyrics.is_none(),"换歌后不能继续显示上一首的歌词");
     assert!(h.app.island_lyric().is_none());
     assert!(h.app.ly.loading,"新歌应立即显示查找状态，不等旧请求结束");
     assert!(h.app.ly.key.starts_with("新歌|"));
-    assert!(late.send(Ok((crate::lyrics::parse_lrc("[00:01]迟到的旧歌词"),false))).is_err(),"上一首迟到的结果必须丢弃");
+    assert!(late.send(Ok(crate::lyrics::parse_lrc("[00:01]迟到的旧歌词"))).is_err(),"上一首迟到的结果必须丢弃");
     assert!(h.app.ly.pending.is_some() && h.app.ly.rx.is_none(),"在线查询排队，等旧请求结束");
     assert_eq!(h.app.ly_worker.as_ref().unwrap().thread().id(),id,"旧请求未结束时不得另开取词线程");
     finish(&mut h,release);
@@ -100,7 +100,7 @@ fn switching_songs_clears_old_lyrics_immediately_even_while_a_request_is_running
 fn filled_in_duration_keeps_synced_lyrics_without_a_new_lookup(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
     let (release,_)=busy(&mut h);
-    let mut media=song("QQMusic.exe","晴天","周杰伦",0.0);
+    let mut media=song("com.apple.Music","晴天","周杰伦",0.0);
     showing(&mut h,&media,"[00:01]故事的小黄花\n[00:05]从出生那年就飘着");
     media.duration=269.0;h.media=media.clone();h.frame(vec![]);
     assert_eq!(h.app.ly.key,"晴天|周杰伦|269");
@@ -108,7 +108,7 @@ fn filled_in_duration_keeps_synced_lyrics_without_a_new_lookup(){
     assert!(!h.app.ly.loading && h.app.ly.pending.is_none(),"已有同步歌词时补全时长不再查询");
     assert_eq!(h.app.island_lyric().map(|(_,line)|line),Some("从出生那年就飘着"));
     // 歌手从空补全、写法变化同样视为同一首。
-    let mut blank=song("QQMusic.exe","晴天","",269.0);showing(&mut h,&blank,"[00:05]从出生那年就飘着");
+    let mut blank=song("com.apple.Music","晴天","",269.0);showing(&mut h,&blank,"[00:05]从出生那年就飘着");
     blank.artist="周杰伦".into();h.media=blank;h.frame(vec![]);
     assert!(h.app.ly.lyrics.is_some() && h.app.ly.pending.is_none());
     finish(&mut h,release);
@@ -118,7 +118,7 @@ fn filled_in_duration_keeps_synced_lyrics_without_a_new_lookup(){
 fn completed_artist_credits_requery_but_keep_showing_current_lyrics(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
     let (release,_)=busy(&mut h);
-    let mut media=song("QQMusic.exe","有点甜","汪苏泷",230.0);
+    let mut media=song("com.apple.Music","有点甜","汪苏泷",230.0);
     showing(&mut h,&media,"[00:01]第一句\n[00:05]我的心");
     media.artist="汪苏泷、BY2".into();h.media=media;h.frame(vec![]);
     assert_eq!(h.app.ly.lyrics.as_ref().unwrap().lines[1].text,"我的心","查询期间继续显示已有歌词");
@@ -131,9 +131,9 @@ fn completed_artist_credits_requery_but_keep_showing_current_lyrics(){
 #[test]
 fn same_title_with_other_version_or_artist_is_a_different_song(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    for next in [song("QQMusic.exe","Track","甲",300.0),song("QQMusic.exe","Track","丙",240.0),song("QQMusic.exe","Track (Live)","甲",240.0)] {
+    for next in [song("com.apple.Music","Track","甲",300.0),song("com.apple.Music","Track","丙",240.0),song("com.apple.Music","Track (Live)","甲",240.0)] {
         let mut h=H::new();lyrics_on(&mut h);let (release,_)=busy(&mut h);
-        showing(&mut h,&song("QQMusic.exe","Track","甲",240.0),"[00:01]原版歌词");
+        showing(&mut h,&song("com.apple.Music","Track","甲",240.0),"[00:01]原版歌词");
         h.media=next.clone();h.frame(vec![]);
         assert!(h.app.ly.lyrics.is_none(),"{} - {}（{} 秒）不能沿用原版歌词",next.title,next.artist,next.duration);
         finish(&mut h,release);
@@ -141,30 +141,11 @@ fn same_title_with_other_version_or_artist_is_a_different_song(){
 }
 
 #[test]
-fn native_lyrics_polling_starts_on_switch_without_waiting_for_the_old_request(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    for source in ["汽水音乐","KuGou.exe"] {
-        let mut h=H::new();lyrics_on(&mut h);let (release,_)=busy(&mut h);
-        showing(&mut h,&song(source,"旧歌","歌手",200.0),"[00:01]旧歌词");
-        let room=crate::resources::NATIVE_LYRICS.active()<2;
-        h.media=song(source,"阶段二测试歌曲","不存在的歌手",180.0);h.frame(vec![]);
-        if room {assert!(h.app.ly.native_rx.is_some(),"{source}：本机歌词轮询应立即开始");}
-        assert!(h.app.ly.pending.is_some() && h.app.ly.rx.is_none(),"{source}：在线查询仍排队等待旧请求");
-        // 本机歌词先到：排队的在线查询取消，不再联网。
-        let (native,rx)=std::sync::mpsc::channel();h.app.ly.native_rx=Some(rx);
-        native.send(Some(crate::lyrics::parse_lrc("[00:01]本机歌词"))).unwrap();h.frame(vec![]);
-        assert_eq!(h.app.ly.lyrics.as_ref().unwrap().lines[0].text,"本机歌词");
-        assert!(!h.app.ly.loading && h.app.ly.pending.is_none(),"{source}：本机歌词到达后取消排队的在线查询");
-        finish(&mut h,release);
-    }
-}
-
-#[test]
 fn artist_filled_in_later_requeries_lyrics_with_the_full_credit(){
-    // 波点：换歌后本机歌曲库约 30 秒才写入，先只有歌名，随后补上歌手和歌曲 ID。
+    // 换歌后先收到歌名，随后补上歌手和歌曲 ID。
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
     let (release,_)=busy(&mut h);
-    let bare=song("bodian_pc.exe","微风细雨","",229.3);
+    let bare=song("com.apple.Music","微风细雨","",229.3);
     h.media=bare.clone();h.frame(vec![]);
     let first=h.app.ly.pending.is_some().then(||h.app.ly.song.as_ref().map(|song|(song.title.clone(),song.artist.clone()))).flatten();
     println!("只有歌名时排队的查询：{first:?}，key={}",h.app.ly.key);
@@ -199,7 +180,7 @@ fn composable_lyrics_style_draws_timed_segments_and_independent_static_surface()
     h.app.plugins.install(&manifest).unwrap();
     h.app.plugins.enable(id,true).unwrap();
     h.app.plugins.select_appearance(Kind::Lyrics,Some(id)).unwrap();
-    let media=song("QQMusic.exe","Test Title","Test Artist",180.0);
+    let media=song("com.apple.Music","Test Title","Test Artist",180.0);
     showing(&mut h,&media,"[00:05]A你\n[00:09]Next");
     h.app.ly.lyrics.as_mut().unwrap().lines[0].spans=vec![
         crate::lyrics::TimedSpan{from:0,to:1,start_ms:5000,end_ms:6000},

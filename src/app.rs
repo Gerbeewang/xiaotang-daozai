@@ -166,6 +166,7 @@ pub struct Env {
     pub bt: Vec<crate::bt::Device>,
     /// 蓝牙服务是否已经完成首次扫描。
     pub bt_ready: bool,
+    pub bt_error: Option<String>,
     /// 当前识别到的 2.4G USB 接收器。
     pub receivers: Vec<crate::bt::Device>,
     /// 岛所在屏幕（与 `win` 同一坐标系，逻辑点）；用于让通知详情留在屏幕内。
@@ -187,7 +188,7 @@ impl Default for Env {
             battery: None, charging: false, network: None, cursor: None, desktop_cursor: None,
             cancel_position_drag: false, primary_down: None, idle_seconds: None, screen_locked: false,
             recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
-            volume: None, bt: Vec::new(), bt_ready: false, receivers: Vec::new(),
+            volume: None, bt: Vec::new(), bt_ready: false, bt_error: None, receivers: Vec::new(),
             screen: None, backdrop: None, glass_blur: false, opaque_surface: false,
         }
     }
@@ -225,6 +226,7 @@ pub enum Cmd {
     Focus,
     Reveal(PathBuf),
     Copy(String),
+    CopyCode(String),
     Notify(String, String, NotificationSound),
     RequestNotifications,
     RequestQqNotifications,
@@ -543,8 +545,7 @@ impl Pomo {
     }
 }
 
-/// 本地歌词（酷狗、汽水）每 5 秒复查，最多约 1 分钟；网络失败每 30 秒重试，最多约 5 分钟。手动点重试会重新计数。
-const NATIVE_RETRIES:u32=12;
+/// 网络失败每 30 秒重试，最多约 5 分钟。手动重试时重新计数。
 const NETWORK_RETRIES:u32=10;
 
 /// 与 `format!("{title}|{artist}|{duration:.0}")` 等价，但不分配内存：界面每帧要比较好几次。
@@ -607,7 +608,7 @@ fn song_change(previous:&LyricSong,media:&NowPlaying)->SongChange {
 /// 等待旧请求结束后再发起的在线查询（同一时间只保留一个网络线程）。
 pub(crate) struct LyricsJob {
     source:String,title:String,artist:String,duration:f64,song_id:Option<u64>,
-    cached:Option<lyrics::Lyrics>,native_only:bool,manual:bool,
+    manual:bool,
 }
 
 #[derive(Default)]
@@ -615,7 +616,7 @@ pub(crate) struct LyricsState {
     pub key: String,
     /// 本次查询对应的歌曲；为空表示还没有按歌曲发起过查询。
     pub song: Option<LyricSong>,
-    /// 旧请求未结束时排队的在线查询；本机歌词轮询不等它，换歌后立即开始。
+    /// 旧请求未结束时，只保留最新的待查询歌曲。
     pub pending: Option<LyricsJob>,
     pub island_animation_started: bool,
     pub scroll_animation_started: bool,
@@ -629,8 +630,7 @@ pub(crate) struct LyricsState {
     /// 用户点了「重试」：下一次查询跳过近期「没有歌词」的记录。
     pub manual_retry: bool,
     pub lyrics: Option<lyrics::Lyrics>,
-    pub rx: Option<std::sync::mpsc::Receiver<Result<(lyrics::Lyrics,bool), lyrics::FetchError>>>,
-    pub native_rx: Option<std::sync::mpsc::Receiver<Option<lyrics::Lyrics>>>,
+    pub rx: Option<std::sync::mpsc::Receiver<Result<lyrics::Lyrics, lyrics::FetchError>>>,
 }
 
 /// v0.5.5：邮件面板与设置表单的界面状态。正文只在内存里过一次，不落盘。
@@ -662,7 +662,6 @@ pub(crate) struct MailState {
 pub(crate) struct MailForm {
     pub provider: mail::Provider,
     pub custom: mail::CustomImap,
-    pub use_windows_proxy: bool,
     pub email: String,
     pub password: String,
     pub show: bool,
@@ -980,7 +979,6 @@ pub struct App {
     pub(crate) shelf_x: HashMap<PathBuf, Spring>,
     pub(crate) shelf_born: HashMap<PathBuf, f64>,
     pub(crate) icons: crate::icons::Cache,
-    pub(crate) avoidance: crate::avoidance::Picker,
     pub(crate) confirm_clear: Option<f64>,
     /// 置物架页的两个分栏：0 = 文件，1 = 剪贴板。
     pub(crate) shelf_tab: usize,
@@ -1101,6 +1099,7 @@ pub struct App {
     /// 点了上一首 / 下一首的时刻：先本地把进度归零，等播放器报回新歌位置再交还。
     pub(crate) music_restart_at: Option<f64>,
     /// 上一次看到的蓝牙设备，用来只在连接/断开时提示一次。
+    pub(crate) bt_error: Option<String>,
     pub(crate) bt_shown: Vec<crate::bt::Device>,
     pub(crate) wireless_devices: Vec<crate::bt::Device>,
     pub(crate) wireless_offset: usize,
@@ -1236,7 +1235,7 @@ impl App {
             shelf_menu_rect: None,
             shelf_x: HashMap::new(),
             shelf_born: HashMap::new(),
-            icons: Default::default(), avoidance: Default::default(),
+            icons: Default::default(),
             confirm_clear: None,
             shelf_tab: 0,
             clipboard: crate::clipboard::Shared::new(clipboard_on),
@@ -1302,7 +1301,7 @@ impl App {
             music_seek_ui: None,
             music_seek_quiet_until: 0.0,
             music_restart_at: None,
-            bt_shown: Vec::new(), wireless_devices:Vec::new(),wireless_offset:0,wireless_focus:None,wireless_enter_at:None,wireless_fx:Default::default(),wireless_alerted:Default::default(),wireless_seen_at:Default::default(),
+            bt_error: None, bt_shown: Vec::new(), wireless_devices:Vec::new(),wireless_offset:0,wireless_focus:None,wireless_enter_at:None,wireless_fx:Default::default(),wireless_alerted:Default::default(),wireless_seen_at:Default::default(),
             bt_initialized: false,
             mail: MailState { accounts: mail::load_accounts(), ..Default::default() },
             mail_lines_cache: Vec::new(),
@@ -1751,20 +1750,59 @@ impl App {
         &self.mail.accounts
     }
 
-    /// 账号增删或开关变化后：落盘并让外壳重新对齐收信线程。
+    // 授权码仅保存到钥匙串。账号文件只记录服务、地址和开关。
+    pub(crate) fn save_mail_account(&mut self, target: mail::Account) -> Result<(), String> {
+        target.endpoint()?;
+        let mut accounts = self.mail.accounts.clone();
+        let key = target.credential_key();
+        if let Some(slot) = accounts.iter_mut().find(|a| a.email.eq_ignore_ascii_case(&target.email)) {
+            if slot.credential_key() != key {
+                return Err(crate::tr!("同一邮箱已配置其他服务器，请先移除旧账号。", "Remove the existing account before changing its server.").into());
+            }
+            *slot = target;
+        } else {
+            accounts.push(target);
+        }
+        mail::try_save_accounts(&accounts)?;
+        if let Err(error) = mail::secrets::save(&key, &self.mail.form.password) {
+            mail::try_save_accounts(&self.mail.accounts)?;
+            return Err(error);
+        }
+        self.mail.form.password.clear();
+        self.mail.accounts = accounts;
+        self.mail_accounts_changed();
+        Ok(())
+    }
+
+    pub(crate) fn remove_mail_account(&mut self, index: usize) -> Result<(), String> {
+        let mut accounts = self.mail.accounts.clone();
+        let account = accounts.remove(index);
+        mail::try_save_accounts(&accounts)?;
+        if let Err(error) = mail::secrets::delete(&account.credential_key()) {
+            mail::try_save_accounts(&self.mail.accounts)?;
+            return Err(error);
+        }
+        self.mail.status.remove(&mail::key(&account));
+        self.mail.accounts = accounts;
+        self.mail_accounts_changed();
+        Ok(())
+    }
+
+    /// 账号清单已经保存，清理过期界面并通知外壳同步。
     pub(crate) fn mail_accounts_changed(&mut self) {
         self.mail_lines_cache.clear();
         let accounts=&self.mail.accounts;
         let known=&self.mail.manage.identities;
         let active=|email:&str|accounts.iter().any(|a|a.enabled && mail::key(a)==email && known.get(email).is_none_or(|old|old==a));
+        self.mail.status.retain(|email,_|active(email));
         self.mail.manage.data.retain(|(email,_),_|active(email));
         self.mail.recent.retain(|m|active(&m.account.to_ascii_lowercase()));
         self.mail.manage.trash.retain(|m|active(&m.account.to_ascii_lowercase()));
         if self.mail.reading.as_ref().is_some_and(|m|!active(&m.account.to_ascii_lowercase())){self.mail.reading=None;}
         if self.mail.open_uid.as_ref().is_some_and(|(email,_)|!active(&email.to_ascii_lowercase())){self.mail.open_uid=None;self.mail.manage.auto_read=None;}
+        self.mail.privacy.retain(self.mail.recent.iter().chain(&self.mail.manage.trash).chain(&self.mail.reading));
         self.mail.manage.identities.retain(|_,old|accounts.contains(old));
         self.mail.manage.next_refresh=0.0;
-        mail::save_accounts(accounts);
         self.pending.push(Cmd::MailSync);
     }
 
@@ -1783,14 +1821,14 @@ impl App {
             self.mail.form.password = "invalid-auth-code".into();
             self.mail.note = "test@qq.com：正在测试连接…".into();
             self.pending.push(Cmd::MailTest(
-                Account { use_windows_proxy: false, custom: None, email: "test@qq.com".into(), provider: Provider::Qq, enabled: true },
+                Account { custom: None, email: "test@qq.com".into(), provider: Provider::Qq, enabled: true },
                 "invalid-auth-code".into(),
             ));
             return;
         }
         self.mail.accounts = vec![
-            Account { use_windows_proxy: false, custom: None, email: "demo@qq.com".into(), provider: Provider::Qq, enabled: false },
-            Account { use_windows_proxy: false, custom: None, email: "demo@icloud.com".into(), provider: Provider::ICloud, enabled: false },
+            Account { custom: None, email: "demo@qq.com".into(), provider: Provider::Qq, enabled: false },
+            Account { custom: None, email: "demo@icloud.com".into(), provider: Provider::ICloud, enabled: false },
         ];
         for a in &self.mail.accounts {
             self.mail.status.insert(a.email.clone(), Status::Ready);
@@ -1926,6 +1964,7 @@ impl App {
     /// v0.5.4：把系统音量与蓝牙设备状态同步进界面；只在连接/断开时提示一次。
     fn sync_device(&mut self, env: &Env) {
         if !(self.open&&self.page==BLUETOOTH_PAGE) {self.wireless_enter_at=None;}
+        self.bt_error.clone_from(&env.bt_error);
         self.track_wireless_changes(&env.bt);
         self.wireless_devices=env.bt.clone();
         if self.module_on(BLUETOOTH_PAGE) {
@@ -1940,7 +1979,7 @@ impl App {
             }
         }
         let battery_enabled=self.settings.bluetooth_battery_notifications&&self.module_on(BLUETOOTH_PAGE);
-        let connection_enabled=self.settings.bluetooth_notifications;
+        let connection_enabled=self.module_on(BLUETOOTH_PAGE) && self.settings.bluetooth_notifications;
         if !battery_enabled||!connection_enabled {
             let enabled=|a:&crate::extras::Alert| {
                 a.source!=crate::extras::AlertSource::Internal||a.title!="蓝牙设备"||
@@ -2043,7 +2082,8 @@ impl App {
     /// 收信线程是否应运行：邮箱模块开启且打开了「新邮件提醒」。
     pub fn mail_active(&self)->bool {self.module_on(MAIL_PAGE) && self.settings.mail_enabled}
     /// 剪贴板监听是否应运行：置物架模块开启且打开了「记录剪贴板」。
-    pub fn clipboard_active(&self)->bool {self.module_on(SHELF_PAGE) && self.settings.clipboard_history}
+    // 添加邮箱时用户可能从网页复制授权码，暂停剪贴板历史。
+    pub fn clipboard_active(&self)->bool {self.module_on(SHELF_PAGE) && self.settings.clipboard_history && !self.mail.form.open}
     /// 额度查询是否应运行：AI 额度模块开启且打开了「开启 AI 额度」。
     pub fn quota_active(&self)->bool {self.module_on(QUOTA_PAGE) && self.quota.config.enabled}
     /// 旧版设置页里「新邮件提醒」「开启 AI 额度」与页面管理的模块开关是两层开关。
@@ -5086,29 +5126,17 @@ impl App {
             self.start_lyrics(key,None,true);
         }
         self.spawn_lyrics_job();
-        if let Some(rx)=&self.ly.native_rx {
-            let mut found=None;
-            while let Ok(result)=rx.try_recv(){if result.is_some(){found=result;}}
-            if let Some(lyrics)=found {
-                self.ly.lyrics=Some(lyrics);self.ly.loading=false;self.ly.error=None;
-                // 本机歌词已到：排队中的在线查询不再需要，进行中的结果也丢弃。
-                self.ly.retry_at=None;self.ly.rx=None;self.ly.native_rx=None;self.ly.pending=None;
-            }
-        }
         if let Some(rx) = &self.ly.rx {
             if let Ok(r) = rx.try_recv() {
                 self.ly.loading = false;
                 match r {
-                    Ok((l,waiting_native)) => {
+                    Ok(l) => {
                         self.ly.error=None;
                         self.ly.retry_at=None;
-                        if (waiting_native || lyrics::is_soda(&self.media.source) && !l.synced) && self.ly.attempts<NATIVE_RETRIES {self.ly.retry_at=Some(self.t+5.0);}
                         self.ly.lyrics = Some(l);
                     },
                     Err(error) => {
-                        let native=lyrics::is_soda(&self.media.source) || self.media.source.to_ascii_lowercase().contains("kugou") && error==lyrics::FetchError::NotFound;
-                        if native {if self.ly.attempts<NATIVE_RETRIES{self.ly.retry_at=Some(self.t+5.0);}}
-                        else if matches!(error,lyrics::FetchError::Unavailable(_)|lyrics::FetchError::InvalidResponse(_)) && self.ly.attempts<NETWORK_RETRIES {self.ly.retry_at=Some(self.t+30.0);}
+                        if matches!(error,lyrics::FetchError::Unavailable(_)|lyrics::FetchError::InvalidResponse(_)) && self.ly.attempts<NETWORK_RETRIES {self.ly.retry_at=Some(self.t+30.0);}
                         self.ly.error = Some(error);
                     },
                 }
@@ -5117,53 +5145,19 @@ impl App {
         }
     }
 
-    /// 为当前歌曲建立新的歌词状态：本机歌词轮询立即开始，在线查询交给 `spawn_lyrics_job`。
+    /// 为当前歌曲建立歌词状态，查询交给 `spawn_lyrics_job`。
     /// `keep`：同一首歌信息补全时继续显示的歌词；`retry`：同一首歌的定时重试或补到歌曲 ID。
     fn start_lyrics(&mut self,key:String,keep:Option<lyrics::Lyrics>,retry:bool) {
         let np=&self.media;
-        let kugou=np.source.to_ascii_lowercase().contains("kugou");
-        let native_only=retry && kugou && self.ly.error==Some(lyrics::FetchError::NotFound);
-        let cached=if retry && kugou {self.ly.lyrics.take()}else{None};
         let attempts=if retry {self.ly.attempts.saturating_add(1)}else{0};
         let manual=self.ly.manual_retry;
-        let shown=cached.clone().or(keep);
-        self.ly = LyricsState { key, loading: shown.is_none() && !native_only, lyrics:shown,
-            error:native_only.then_some(lyrics::FetchError::NotFound), song_id:np.song_id, attempts,
+        let shown=keep;
+        self.ly = LyricsState { key, loading: shown.is_none(), lyrics:shown,
+            song_id:np.song_id, attempts,
             song:Some(LyricSong::of(np)), ..Default::default() };
         let (source, title, artist, dur) = (np.source.clone(), np.title.clone(), np.artist.clone(), np.duration);
         let song_id=np.song_id;
-        if kugou || lyrics::is_soda(&source) {
-            let (tx,rx)=std::sync::mpsc::sync_channel(1);self.ly.native_rx=Some(rx);
-            let (source,title,artist)=(source.clone(),title.clone(),artist.clone());
-            let native=crate::resources::NATIVE_LYRICS.spawn(move ||{
-                // 客户端通常在开播几秒内写好歌词：先密后疏（0.5s 起，最长 5s 一次），最多等 90 秒。
-                // 汽水的缓存文件可达 32MB，修改时间和大小都没变时不重复整份读取，但每 15 秒仍完整核对一次。
-                let started=std::time::Instant::now();
-                let mut wait=std::time::Duration::from_millis(500);
-                let mut last:Option<((std::time::SystemTime,u64),std::time::Instant)>=None;
-                let mut miss="未读取";
-                loop {
-                    let print=lyrics::native_fingerprint(&source);
-                    let unchanged=print.is_some_and(|print|last.is_some_and(|(seen,at)|seen==print && at.elapsed()<std::time::Duration::from_secs(15)));
-                    let found=if unchanged {None}else{
-                        if let Some(print)=print {last=Some((print,std::time::Instant::now()));}
-                        lyrics::read_native_detail(&source,&title,&artist,dur).map_err(|reason|miss=reason).ok()
-                    };
-                    // 找到歌词时等界面取走再结束（换歌或关闭歌词后通道断开会立即返回），不因通道暂满丢掉结果。
-                    if found.is_some() {
-                        if tx.send(found).is_ok(){lyrics::log_native(&source,&title,&artist,"命中",started.elapsed());}
-                        break;
-                    }
-                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_))=tx.try_send(None){break;}
-                    if started.elapsed()>=std::time::Duration::from_secs(90){lyrics::log_native(&source,&title,&artist,&format!("放弃:{miss}"),started.elapsed());break;}
-                    std::thread::sleep(wait);
-                    wait=(wait*2).min(std::time::Duration::from_secs(5));
-                }
-            });
-            // 快速切歌时本机轮询线程已满：不留空通道，之后的定时重试会再次启动。
-            if native.is_none(){self.ly.native_rx=None;}
-        }
-        self.ly.pending=Some(LyricsJob{source,title,artist,duration:dur,song_id,cached,native_only,manual});
+        self.ly.pending=Some(LyricsJob{source,title,artist,duration:dur,song_id,manual});
     }
 
     /// 旧请求结束后再发起排队的在线查询：歌曲信息抖动或快速切歌时不会叠加网络线程，
@@ -5175,10 +5169,8 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.ly.rx = Some(rx);
         self.ly_worker=lease.spawn(move || {
-            let LyricsJob{source,title,artist,duration,song_id,cached,native_only,manual}=job;
-            let result=if native_only {
-                lyrics::kugou_cache::read(&title,&artist,duration).map(|lyrics|(lyrics,false)).ok_or(lyrics::FetchError::NotFound)
-            }else{lyrics::fetch_for_display_with(&source, &title, &artist, duration, song_id, cached, manual)};
+            let LyricsJob{source,title,artist,duration,song_id,manual}=job;
+            let result=lyrics::fetch_for_display_with(&source, &title, &artist, duration, song_id, manual);
             let _ = tx.send(result);
         });
         if self.ly_worker.is_none(){self.ly.rx=None;self.ly.loading=false;self.ly.key.clear();}

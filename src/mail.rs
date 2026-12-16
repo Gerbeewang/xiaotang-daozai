@@ -1,17 +1,23 @@
-//! 邮件（v0.5.5）：六类邮箱的账号模型、IMAP 收取、正文解析。
-//!
-//! 轻量化约束：只用 Rust 原生 crate（`imap` + `native-tls` + `mailparse`），
-//! 不引 Node/Go/Electron。凭据一律进 Windows 凭据管理器（`keyring`），
-//! 账号清单只存账号配置，不存密码。
-//!
-//! 收信优先 `Session::idle()` 长连接；服务器不支持 IDLE 时退回轮询（60/120/300 秒）。
-//! 正文只在内存里解析，不落盘、不缓存。
+//! macOS 邮件账号、授权码、IMAP 收信与 MIME 解析。
+//! 配置只存账号信息，授权码只进钥匙串，邮件正文仅保留在内存中。
 
-use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+#[path = "mail_fetch.rs"]
+pub(crate) mod fetch;
+#[cfg(target_os = "macos")]
+#[path = "mail_net.rs"]
+pub(crate) mod net;
+#[cfg(target_os = "macos")]
+#[path = "mail_service.rs"]
+mod service;
+#[cfg(any(target_os = "macos", test))]
+#[path = "mail_secrets.rs"]
+pub mod secrets;
 
 pub const SERVICE: &str = "Daozai.Mail";
 pub const MICROSOFT_UNSUPPORTED: &str = "Outlook、Hotmail、Live 和 Microsoft 365 云邮箱需要 OAuth 授权，岛仔暂不支持密码直连。";
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn unavailable_message() -> &'static str {
     crate::tr!("当前版本无法保存邮箱账号和授权码，也无法连接邮箱或接收邮件。",
         "This version cannot save mail accounts or app passwords, test connections, or receive mail.")
@@ -150,7 +156,6 @@ pub struct Account {
     pub email: String,
     pub provider: Provider,
     pub custom: Option<CustomImap>,
-    pub use_windows_proxy: bool,
     /// 是否监控这个账号（设置里可逐个开关）。
     pub enabled: bool,
 }
@@ -159,10 +164,6 @@ pub struct Account {
 pub struct CustomImap { pub host:String, pub port:u16, pub username:String }
 impl Default for CustomImap {fn default()->Self{Self{host:String::new(),port:993,username:String::new()}}}
 impl Account {
-    fn uses_windows_proxy(&self) -> bool {
-        self.provider == Provider::Gmail && self.use_windows_proxy
-    }
-
     pub(crate) fn requires_microsoft_oauth(&self)->bool {
         let email=self.email.trim().to_ascii_lowercase();
         let domain=email.rsplit_once('@').map(|(_,domain)|domain).unwrap_or("");
@@ -178,7 +179,13 @@ impl Account {
         if self.requires_microsoft_oauth(){
             return Err(Provider::Microsoft.hint().into());
         }
-        if self.provider!=Provider::Custom {return Ok((self.provider.host().into(),self.provider.port(),self.email.clone()));}
+        let email = self.email.trim();
+        if email.len() > 320 || email.chars().any(|c| c.is_control() || c.is_whitespace() || c == ':')
+            || !email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@'))
+        {
+            return Err(crate::tr!("请填写有效的邮箱地址", "Enter a valid email address.").into());
+        }
+        if self.provider!=Provider::Custom {return Ok((self.provider.host().into(),self.provider.port(),email.into()));}
         let c=self.custom.as_ref().ok_or(crate::tr!("请填写自定义 IMAP 连接配置", "Enter your custom IMAP settings."))?;
         let host=c.host.trim().to_ascii_lowercase();
         if host.is_empty() || host.len()>253 || !host.split('.').all(|label|!label.is_empty() && label.len()<=63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')) {
@@ -189,9 +196,13 @@ impl Account {
         if user.is_empty() || user.len()>256 || user.chars().any(char::is_control){return Err(crate::tr!("IMAP 用户名无效", "Invalid IMAP username.").into());}
         Ok((host,c.port,user.into()))
     }
-    /// Custom secrets are bound to the TLS endpoint and exact login identity.
+    /// 保留 QQ 邮箱原有键。其他预设按服务商隔离，自定义账号还要绑定主机、端口和用户名。
     pub fn credential_key(&self)->String{
-        if self.provider!=Provider::Custom{return key(self);}
+        match self.provider {
+            Provider::Qq => return key(self),
+            Provider::Custom => {}
+            preset => return format!("{}:{}", preset.key(), key(self)),
+        }
         let identity=match self.endpoint(){Ok((host,port,user))=>format!("{}\0{host}\0{port}\0{user}",key(self)),Err(_)=>"invalid-custom-endpoint".into()};
         let digest=ring::digest::digest(&ring::digest::SHA256,identity.as_bytes());
         format!("custom-{}",digest.as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>())
@@ -230,7 +241,6 @@ pub fn decode_accounts(raw: &[u8]) -> Vec<Account> {
             Some(Account {
                 custom:a.get("custom").and_then(|c|Some(CustomImap{host:c.get("host")?.as_str()?.into(),port:u16::try_from(c.get("port")?.as_u64()?).ok()?,username:c.get("username").and_then(|u|u.as_str()).unwrap_or("").into()})),
                 provider,
-                use_windows_proxy: provider == Provider::Gmail && a.get("use_windows_proxy").and_then(|v| v.as_bool()).unwrap_or(false),
                 enabled: a.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true),
                 email,
             })
@@ -242,8 +252,7 @@ pub fn encode_accounts(items: &[Account]) -> Vec<u8> {
     let list: Vec<_> = items
         .iter()
         .map(|a| {
-            let mut record = serde_json::json!({"email": a.email, "provider": a.provider.key(), "enabled": a.enabled,"custom":a.custom.as_ref().map(|c|serde_json::json!({"host":c.host,"port":c.port,"username":c.username}))});
-            if a.uses_windows_proxy() { record["use_windows_proxy"] = true.into(); }
+            let record = serde_json::json!({"email": a.email, "provider": a.provider.key(), "enabled": a.enabled,"custom":a.custom.as_ref().map(|c|serde_json::json!({"host":c.host,"port":c.port,"username":c.username}))});
             record
         })
         .collect();
@@ -251,15 +260,17 @@ pub fn encode_accounts(items: &[Account]) -> Vec<u8> {
 }
 
 pub fn save_accounts(items: &[Account]) {
+    let _ = try_save_accounts(items);
+}
+
+pub fn try_save_accounts(items: &[Account]) -> Result<(), String> {
     let data = encode_accounts(items);
-    if data.is_empty() {
-        return;
-    }
     let path = accounts_path();
+    let error = |_| crate::tr!("无法保存邮箱配置，请检查数据目录的写入权限", "Could not save mail settings. Check data folder permissions.").to_string();
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent).map_err(error)?;
     }
-    let _ = crate::model::atomic_write(&path, &data);
+    crate::model::atomic_write(&path, &data).map_err(error)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -620,6 +631,7 @@ use crate::otp;
 
 // ---------------------------------------------------------------- 凭据
 
+#[cfg(not(any(target_os = "macos", test)))]
 pub mod secrets {
     pub fn save(_email: &str, _password: &str) -> Result<(), String> {
         Err(super::unavailable_message().into())
@@ -627,11 +639,12 @@ pub mod secrets {
     pub fn load(_email: &str) -> Result<String, String> {
         Err(super::unavailable_message().into())
     }
-    pub fn delete(_email: &str) {}
+    pub fn delete(_email: &str) -> Result<(), String> { Ok(()) }
 }
 
 // ---------------------------------------------------------------- 收信服务
 
+#[cfg(not(target_os = "macos"))]
 mod service {
     use super::*;
     use std::{cell::RefCell, collections::VecDeque};
@@ -710,7 +723,7 @@ Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
         let plain=super::parse_message(b"Content-Type: text/plain\r\n\r\nRead https://example.com/docs. Then https://example.com/help");
         let links=super::links_of(&plain);
         assert_eq!(links.len(),2);assert_eq!(links[0].url,"https://example.com/docs");
-        assert!(super::web_url("file:///C:/Windows/notepad.exe").is_none());
+        assert!(super::web_url("file:///Applications/Mail.app").is_none());
         assert!(super::web_url("https://").is_none());
         let parens=super::parse_message(b"Content-Type: text/plain\r\n\r\nhttps://example.com/Function_(mathematics). (https://example.com/help)");
         let targets=super::links_of(&parens);
@@ -743,8 +756,8 @@ Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
     #[test]
     fn accounts_roundtrip_without_secrets() {
         let items = vec![
-            Account { custom: None, email: "a@qq.com".into(), provider: Provider::Qq, enabled: true, use_windows_proxy: false },
-            Account { custom: None, email: "b@163.com".into(), provider: Provider::Mail163, enabled: false, use_windows_proxy: false },
+            Account { custom: None, email: "a@qq.com".into(), provider: Provider::Qq, enabled: true },
+            Account { custom: None, email: "b@163.com".into(), provider: Provider::Mail163, enabled: false },
         ];
         let bytes = encode_accounts(&items);
         assert_eq!(decode_accounts(&bytes), items);
@@ -754,25 +767,19 @@ Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
     }
 
     #[test]
-    fn gmail_proxy_setting_is_per_account_and_legacy_defaults_to_direct() {
+    fn legacy_proxy_flag_is_ignored_and_removed_when_saving() {
         let old_accounts = br#"[
             {"email":"old@gmail.com","provider":"gmail"},
-            {"email":"work@gmail.com","provider":"gmail","enabled":false},
+            {"email":"work@gmail.com","provider":"gmail","enabled":false,"use_windows_proxy":true},
             {"email":"old@qq.com","provider":"qq","use_windows_proxy":true}
         ]"#;
-        let mut accounts = decode_accounts(old_accounts);
+        let accounts = decode_accounts(old_accounts);
         assert_eq!(accounts.len(), 3);
-        assert!(accounts.iter().all(|account| !account.use_windows_proxy));
-        let original_key = accounts[1].credential_key();
-        accounts[1].use_windows_proxy = true;
         let encoded = encode_accounts(&accounts);
         assert_eq!(decode_accounts(&encoded), accounts);
-        assert_eq!(accounts[1].credential_key(), original_key);
+        assert_eq!(accounts[1].provider, Provider::Gmail);
         assert!(!accounts[1].enabled);
-        let encoded = serde_json::from_slice::<serde_json::Value>(&encoded).unwrap();
-        assert!(encoded[0].get("use_windows_proxy").is_none());
-        assert_eq!(encoded[1]["use_windows_proxy"].as_bool(), Some(true));
-        assert!(encoded[2].get("use_windows_proxy").is_none());
+        assert!(!String::from_utf8(encoded).unwrap().contains("use_windows_proxy"));
     }
 
     #[test]
@@ -781,7 +788,7 @@ Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
         assert_eq!(Provider::parse("gmail"), Provider::Gmail);
         assert_eq!(Provider::Gmail.host(), "imap.gmail.com");
         assert_eq!(Provider::Gmail.port(), 993);
-        let gmail=Account {custom: None, email:"demo@gmail.com".into(),provider:Provider::Gmail,enabled:true,use_windows_proxy:false};
+        let gmail=Account {custom: None, email:"demo@gmail.com".into(),provider:Provider::Gmail,enabled:true};
         assert_eq!(decode_accounts(&encode_accounts(&[gmail.clone()])),vec![gmail]);
         assert!(Provider::Mail163.needs_id() && Provider::Mail126.needs_id());
         assert!(!Provider::Qq.needs_id());
@@ -902,7 +909,7 @@ END:VCALENDAR\r\n";
 #[cfg(test)]
 mod custom_endpoint_tests {
  #[test] fn microsoft_cloud_accounts_report_unsupported_before_connecting(){
-  let a=Account{email:"test@hotmail.com".into(),provider:Provider::Microsoft,custom:None,enabled:true,use_windows_proxy:false};
+  let a=Account{email:"test@hotmail.com".into(),provider:Provider::Microsoft,custom:None,enabled:true};
   let error=a.endpoint().expect_err("尚未支持的微软邮箱不能发起连接");
   assert!(error.contains("OAuth")&&error.contains("暂不支持"));
   assert!(Provider::Microsoft.label().contains("暂不支持"));
@@ -911,12 +918,12 @@ mod custom_endpoint_tests {
    assert_eq!(b.endpoint().unwrap_err(),error,"微软云主机应显示同一提示");
   }
   for email in ["user@outlook.com","user@hotmail.com","user@live.com"," USER@OUTLOOK.COM "]{
-    let b=Account{email:email.into(),provider:Provider::Qq,custom:None,enabled:true,use_windows_proxy:false};
+    let b=Account{email:email.into(),provider:Provider::Qq,custom:None,enabled:true};
    assert_eq!(b.endpoint().unwrap_err(),error,"误选服务商也不能引导用户尝试密码");
   }
  }
  use super::*;
- fn account()->Account{Account{email:"student@example.edu".into(),provider:Provider::Custom,enabled:true,use_windows_proxy:false,custom:Some(CustomImap{host:"imap.example.edu".into(),port:993,username:"student-id".into()})}}
+ fn account()->Account{Account{email:"student@example.edu".into(),provider:Provider::Custom,enabled:true,custom:Some(CustomImap{host:"imap.example.edu".into(),port:993,username:"student-id".into()})}}
  #[test] fn custom_requires_tls_hostname_and_clean_identity(){
   let a=account();assert_eq!(a.endpoint().unwrap(),("imap.example.edu".into(),993,"student-id".into()));
   for host in ["https://imap.example.edu","a/b","a:993","user@host","bad\\host","-bad.example",""]{let mut b=a.clone();b.custom.as_mut().unwrap().host=host.into();assert!(b.endpoint().is_err());}
@@ -930,6 +937,19 @@ mod custom_endpoint_tests {
   let mut b=a.clone();b.custom.as_mut().unwrap().port=1993;assert_ne!(k,b.credential_key());
   let mut b=a.clone();b.custom.as_mut().unwrap().host="IMAP.EXAMPLE.EDU".into();assert_eq!(k,b.credential_key());
   assert!(!k.contains("student"));
+ }
+ #[test] fn switching_presets_never_reuses_another_hosts_password(){
+    let mut account = account();
+    let mut keys = std::collections::HashSet::new();
+    for provider in Provider::ALL {
+        account.provider = provider;
+        assert!(keys.insert(account.credential_key()));
+    }
+    account.provider = Provider::Qq;
+    for address in ["no-domain@", "@no-user", "gmail:test@example.com", "bad\r\nLOGIN@example.com"] {
+        account.email = address.into();
+        assert!(account.endpoint().is_err());
+    }
  }
  #[test] fn custom_config_roundtrips_without_a_secret(){
   let a=account();let raw=encode_accounts(&[a.clone()]);assert_eq!(decode_accounts(&raw),vec![a]);

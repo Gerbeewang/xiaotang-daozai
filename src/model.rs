@@ -1,12 +1,6 @@
 //! 持久化与状态模型。
 //!
-//! 文件布局与原工具同名同结构（原工具字符串中可见的路径与键名），但默认目录
-//! 用独立的 `%APPDATA%\Daozai`，避免与原工具的 `%APPDATA%\Nusa` 互相覆盖：
-//!   %APPDATA%\Daozai\settings.txt   -> pet=0/1, minimal=0/1
-//!   %APPDATA%\Daozai\todo.txt
-//!   %APPDATA%\Daozai\water.txt      -> bottle=<ml> / goal=<ml> / start=YYYY-MM-DD
-//!   %APPDATA%\Daozai\shelf.txt      -> 置物清单（每行一个绝对路径）
-//!
+//! 默认数据目录为 ~/Library/Application Support/Daozai。
 //! 设置环境变量 `DAOZAI_DATA_DIR` 可把以上目录整体改到别处（用于与已安装的
 //! 原工具并存、或跑测试时不碰真实数据）。
 
@@ -108,13 +102,13 @@ pub fn config_dir() -> PathBuf {
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
-    // macOS 沿用系统的应用数据目录；Windows 留在 %APPDATA%。
+    // 使用 macOS 标准应用数据目录。
     #[cfg(target_os = "macos")]
     {
         return env_dir("HOME").join("Library/Application Support").join("Daozai");
     }
     #[cfg(not(target_os = "macos"))]
-    env_dir("APPDATA").join("Daozai")
+    env_dir("HOME").join(".config/Daozai")
 }
 
 fn read_kv(path: &Path) -> Vec<(String, String)> {
@@ -341,7 +335,6 @@ pub enum AutostartState {
     #[default]
     Off,
     On,
-    DisabledByWindows,
 }
 
 impl From<bool> for AutostartState {
@@ -432,7 +425,6 @@ pub struct Settings {
     pub lyric_delay_ms:i32,
     pub hide_fullscreen: bool,
     pub fullscreen_game_guard: bool,
-    pub show_tray_shortcut: bool,
     pub exclude_from_capture: bool,
     /// 启用顶栏适配，按显示方式避让顶栏或保持岛体在顶栏上方。
     pub avoid_top_bar: bool,
@@ -482,7 +474,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false; 12], page_order: [0,1,2,3,4,5,6,7,8,11,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, time_island_shortcut: Some(crate::app::FOCUS_PAGE), hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: crate::performance::Metric::DEFAULT_MASK, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, show_tray_shortcut: false, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false; 12], page_order: [0,1,2,3,4,5,6,7,8,11,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, time_island_shortcut: Some(crate::app::FOCUS_PAGE), hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: crate::performance::Metric::DEFAULT_MASK, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -556,7 +548,7 @@ impl Settings {
                 "browser_minimal" => s.browser_minimal = v == "1",
                 "expand_speed" => s.expand_speed = ExpandSpeed::from_key(&v),
                 "avoid_browsers" => s.avoid_browsers = v != "0",
-                "avoid_apps" => s.avoid_apps = crate::avoidance::merge_saved_apps(serde_json::from_str(&v).unwrap_or_default()),
+                "avoid_apps" => s.avoid_apps = serde_json::from_str(&v).unwrap_or_default(),
                 "resident_order" => s.resident_order = crate::bar_layout::ResidentItem::parse_order(&v),
                 "show_page_shortcuts" => s.show_page_shortcuts = v == "1",
                 "time_island_shortcut" if v == "none" => s.time_island_shortcut = None,
@@ -658,7 +650,6 @@ impl Settings {
                 "lyric_delay_ms" => s.lyric_delay_ms=v.parse::<i32>().unwrap_or(-350).clamp(-5000,5000),
                 "hide_fullscreen" => s.hide_fullscreen = v != "0",
                 "fullscreen_game_guard" => s.fullscreen_game_guard = v != "0",
-                "show_tray_shortcut" => s.show_tray_shortcut = v == "1",
                 "exclude_from_capture" => s.exclude_from_capture = v == "1",
                 "avoid_top_bar" => s.avoid_top_bar = v != "0",
                 "top_bar_on_top" => s.top_bar_on_top = v == "1",
@@ -791,7 +782,6 @@ impl Settings {
                 ("lyric_delay_ms".into(),self.lyric_delay_ms.to_string()),
                 ("hide_fullscreen".into(), (self.hide_fullscreen as u8).to_string()),
                 ("fullscreen_game_guard".into(), (self.fullscreen_game_guard as u8).to_string()),
-                ("show_tray_shortcut".into(), (self.show_tray_shortcut as u8).to_string()),
                 ("exclude_from_capture".into(), (self.exclude_from_capture as u8).to_string()),
                 ("avoid_top_bar".into(), (self.avoid_top_bar as u8).to_string()),
                 ("top_bar_on_top".into(), (self.top_bar_on_top as u8).to_string()),
@@ -1322,53 +1312,6 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
         assert_eq!((legacy, enabled, disabled), (false, true, false));
-    }
-
-    #[test]
-    fn jianying_avoidance_merges_old_entries_on_settings_load() {
-        let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let dir = std::env::temp_dir().join(format!("daozai-jianying-settings-{}", std::process::id()));
-        let install = dir.join("JianyingPro");
-        let old = install.join("11.7.0.14652").join("JianyingPro.exe");
-        let current_dir = install.join("11.9.3.14945");
-        let current = current_dir.join("JianyingPro.exe");
-        let launcher = install.join("JianyingPro.exe");
-        let editor = (r"D:\Apps\Editor.exe".to_owned(), "编辑器".to_owned());
-        let separate = (r"D:\Other\11.9.3.14945\JianyingPro.exe".to_owned(), "另一套剪映".to_owned());
-        let settings_file = dir.join("settings.txt");
-        fs::create_dir_all(&current_dir).unwrap();
-        fs::write(&current, []).unwrap();
-        let rules = vec![
-            (old.to_string_lossy().into_owned(), "剪映".to_owned()),
-            editor.clone(),
-            (current.to_string_lossy().into_owned(), "剪映".to_owned()),
-            separate.clone(),
-        ];
-        fs::write(&settings_file, format!("avoid_apps={}\n", serde_json::to_string(&rules).unwrap())).unwrap();
-        let previous = std::env::var_os("DAOZAI_DATA_DIR");
-        std::env::set_var("DAOZAI_DATA_DIR", &dir);
-
-        let without_launcher = Settings::load();
-        fs::write(&launcher, []).unwrap();
-        let with_launcher = Settings::load();
-        with_launcher.save();
-        let written: Vec<(String, String)> = read_kv(&settings_file).into_iter()
-            .find(|(key, _)| key == "avoid_apps")
-            .map(|(_, value)| serde_json::from_str(&value).unwrap()).unwrap();
-
-        match previous {
-            Some(path) => std::env::set_var("DAOZAI_DATA_DIR", path),
-            None => std::env::remove_var("DAOZAI_DATA_DIR"),
-        }
-        fs::remove_file(settings_file).unwrap();
-        fs::remove_file(&current).unwrap();
-        fs::remove_file(&launcher).unwrap();
-        fs::remove_dir(current_dir).unwrap();
-        fs::remove_dir(install).unwrap();
-        fs::remove_dir(dir).unwrap();
-
-        assert_eq!(without_launcher.avoid_apps, [(current.to_string_lossy().into_owned(), "剪映".into()), editor.clone(), separate.clone()]);
-        assert_eq!(written, [(launcher.to_string_lossy().into_owned(), "剪映".into()), editor, separate]);
     }
 
     #[test]

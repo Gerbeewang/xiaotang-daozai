@@ -11,24 +11,30 @@ use crate::clipboard::Shared;
 
 const POLL: Duration = Duration::from_millis(400);
 const HISTORY_COPY: &str = "com.renly.daozai.clipboard-history-copy";
+const CONCEALED: &str = "org.nspasteboard.ConcealedType";
 const IGNORED_TYPES: [&str; 3] = [
     HISTORY_COPY,
-    "org.nspasteboard.ConcealedType",
+    CONCEALED,
     "org.nspasteboard.TransientType",
 ];
 
 /// 文本与来源标记一起写入，避免从历史复制后被监听器当作新内容置顶。
 pub fn copy_history(text: &str) -> bool {
     // SAFETY: 界面只在用户点击复制时写入系统剪贴板。
-    write_history(unsafe { &NSPasteboard::generalPasteboard() }, text)
+    write_marked(unsafe { &NSPasteboard::generalPasteboard() }, text, HISTORY_COPY)
 }
 
-fn write_history(board: &NSPasteboard, text: &str) -> bool {
+/// 给从邮件复制的验证码加上敏感数据标记，避免保存到历史。
+pub fn copy_code(text: &str) -> bool {
+    write_marked(unsafe { &NSPasteboard::generalPasteboard() }, text, CONCEALED)
+}
+
+fn write_marked(board: &NSPasteboard, text: &str, marker: &str) -> bool {
     // SAFETY: 两种类型都由同一 NSPasteboardItem 提供，在清空旧内容前先完成准备。
     unsafe {
         let item = NSPasteboardItem::new();
         if !item.setString_forType(&NSString::from_str(text), NSPasteboardTypeString)
-            || !item.setString_forType(&NSString::from_str("1"), &NSString::from_str(HISTORY_COPY))
+            || !item.setString_forType(&NSString::from_str("1"), &NSString::from_str(marker))
         {
             return false;
         }
@@ -93,15 +99,14 @@ mod tests {
         autoreleasepool(|_| unsafe {
             let board = NSPasteboard::pasteboardWithUniqueName();
             let mut last = board.changeCount();
-            assert!(write_history(&board, text));
+            assert!(write_marked(&board, text, HISTORY_COPY));
             assert_eq!(board.stringForType(NSPasteboardTypeString).unwrap().to_string(), text);
             assert_ne!(last, board.changeCount());
             assert!(!poll(&board, &mut last, &shared));
             assert_eq!(shared.lock().items, before);
             for marker in &IGNORED_TYPES[1..] {
-                board.clearContents();
-                assert!(board.setString_forType(&NSString::from_str("1"), &NSString::from_str(marker)));
-                assert!(board.setString_forType(&NSString::from_str("不记录"), NSPasteboardTypeString));
+                assert!(write_marked(&board, "不记录", marker));
+                assert_eq!(board.stringForType(NSPasteboardTypeString).unwrap().to_string(), "不记录");
                 assert!(!poll(&board, &mut last, &shared));
                 assert_eq!(shared.lock().items, before);
             }

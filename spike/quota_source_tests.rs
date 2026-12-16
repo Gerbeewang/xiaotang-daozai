@@ -70,7 +70,6 @@ fn allowance<'a>(host: &'a LocalPlugins, id: &str) -> Option<(Option<f64>, Optio
     Some((window.remaining, window.unit.as_deref()))
 }
 
-#[cfg(windows)]
 #[test]
 fn monthly_cost_source_keeps_complete_reports_and_converts_cents() -> Result<()> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/ai-monthly-cost/plugin.json");

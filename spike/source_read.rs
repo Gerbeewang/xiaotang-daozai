@@ -18,24 +18,12 @@ const URL_ERROR: &str = "请输入 http://127.0.0.1、http://[::1] 或 http://lo
 pub(super) enum SourceKind {
     File,
     Loopback,
-    #[cfg(windows)]
-    Https,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum SourceGrant {
     File(PathBuf),
     Loopback(String),
-    #[cfg(windows)]
-    LoopbackActions { url: String, sources: Vec<super::source_write::WriteSource>, bearer: bool },
-    #[cfg(windows)]
-    Https { url: String },
-    #[cfg(windows)]
-    HttpsPrivate { url: String, ip: IpAddr },
-    #[cfg(windows)]
-    HttpsPost { url: String },
-    #[cfg(windows)]
-    HttpsSources { hosts: Vec<String>, sources: Vec<super::source_https::NetworkSource> },
 }
 
 impl SourceGrant {
@@ -43,10 +31,6 @@ impl SourceGrant {
         match self {
             Self::File(_) => SourceKind::File,
             Self::Loopback(_) => SourceKind::Loopback,
-            #[cfg(windows)]
-            Self::LoopbackActions { .. } => SourceKind::Loopback,
-            #[cfg(windows)]
-            Self::Https { .. } | Self::HttpsPrivate { .. } | Self::HttpsPost { .. } | Self::HttpsSources { .. } => SourceKind::Https,
         }
     }
 
@@ -55,11 +39,6 @@ impl SourceGrant {
         match self {
             Self::File(path) => read_file(path, cancelled),
             Self::Loopback(address) => read_http(address, None, cancelled),
-            #[cfg(windows)]
-            Self::LoopbackActions { .. } => Err(io::Error::other("动作数据源须由宿主读取")),
-            #[cfg(windows)]
-            Self::Https { .. } | Self::HttpsPrivate { .. } | Self::HttpsPost { .. } | Self::HttpsSources { .. } =>
-                Err(io::Error::other("HTTPS 数据源缺少网络配置")),
         }
     }
 }
@@ -129,10 +108,6 @@ pub(super) fn read_http(raw: &str, token: Option<&str>, cancelled: &AtomicBool) 
         return Err(io::Error::other("本机数据源没有直接返回数据"));
     }
     let text = read_text(response.into_reader(), cancelled, MAX_BYTES)?;
-    #[cfg(windows)]
-    if token.is_some_and(|token| super::source_https::contains_secret(&text, token)) {
-        return Err(io::Error::other("本机数据源返回了配对凭据"));
-    }
     Ok(text)
 }
 
@@ -173,117 +148,10 @@ fn read_bytes(reader: impl Read, cancelled: &AtomicBool, limit: u64) -> io::Resu
     Ok(bytes)
 }
 
-#[cfg(windows)]
-fn is_file_path(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    let mut parts = path.components();
-    matches!(parts.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
-        && matches!(parts.next(), Some(Component::RootDir))
-        && path.file_name().is_some() && parts.all(|part| {
-        matches!(part, Component::Normal(name) if name.to_str().is_some_and(|text| {
-            !text.contains(':') && !text.chars().any(char::is_control)
-                && !text.ends_with([' ', '.'])
-                && !matches!(text.split('.').next().unwrap().to_ascii_uppercase().as_str(),
-                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-                    | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-                    | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
-                    | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³")
-        }))
-    })
-}
-
-#[cfg(windows)]
-fn read_file(path: &Path, cancelled: &AtomicBool) -> io::Result<String> {
-    read_text(open_local_file(path, cancelled)?, cancelled, MAX_BYTES)
-}
-
-#[cfg(windows)]
-pub(super) fn read_local_bytes(
-    path: &Path,
-    cancelled: &AtomicBool,
-    limit: u64,
-) -> io::Result<Vec<u8>> {
-    read_bytes(open_local_file(path, cancelled)?, cancelled, limit)
-}
-
-#[cfg(windows)]
-pub(super) fn open_local_file(path: &Path, cancelled: &AtomicBool) -> io::Result<std::fs::File> {
-    use std::{
-        fs,
-        os::windows::{
-            fs::{MetadataExt, OpenOptionsExt},
-            io::AsRawHandle,
-        },
-    };
-    use windows::{
-        core::PCWSTR,
-        Win32::{
-            Foundation::HANDLE,
-            Storage::FileSystem::{
-                GetDriveTypeW, GetFileType, GetFinalPathNameByHandleW,
-                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_DISK,
-                VOLUME_NAME_DOS,
-            },
-        },
-    };
-
-    let invalid = || io::Error::other(FILE_ERROR);
-    if !is_file_path(path) {
-        return Err(invalid());
-    }
-    let text = path.to_str().ok_or_else(invalid)?.replace('/', "\\");
-    let root: Vec<_> = text[..3].encode_utf16().chain([0]).collect();
-    if !matches!(
-        unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) },
-        2 | 3 | 5 | 6
-    ) {
-        return Err(invalid());
-    }
-    // 先检查目录组件，避免沿常见的重解析点访问远程位置。
-    let components: Vec<_> = path.ancestors().collect();
-    for part in components.iter().rev().skip(1) {
-        check_cancelled(cancelled)?;
-        let metadata = fs::symlink_metadata(part)?;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(invalid());
-        }
-    }
-    check_cancelled(cancelled)?;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)?;
-    let handle = HANDLE(file.as_raw_handle());
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        || unsafe { GetFileType(handle) } != FILE_TYPE_DISK
-    {
-        return Err(invalid());
-    }
-    // 校验已打开的句柄，文件必须对应用户批准的路径。
-    let mut resolved = vec![0; 32768];
-    let count =
-        unsafe { GetFinalPathNameByHandleW(handle, &mut resolved, VOLUME_NAME_DOS) } as usize;
-    if count == 0 || count >= resolved.len() {
-        return Err(invalid());
-    }
-    let resolved = String::from_utf16(&resolved[..count]).map_err(|_| invalid())?;
-    if !resolved
-        .strip_prefix(r"\\?\")
-        .is_some_and(|name| name.eq_ignore_ascii_case(&text))
-    {
-        return Err(invalid());
-    }
-    Ok(file)
-}
-
-#[cfg(not(windows))]
 fn is_file_path(_: &Path) -> bool {
     false
 }
 
-#[cfg(not(windows))]
 fn read_file(_: &Path, _: &AtomicBool) -> io::Result<String> {
     Err(io::Error::other(FILE_ERROR))
 }
@@ -361,38 +229,4 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn keeps_reflected_pairing_tokens_out_of_read_results() {
-        use std::{io::Write, net::TcpListener, thread};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/status", listener.local_addr().unwrap());
-        let responder = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(HTTP_TIMEOUT)).unwrap();
-            let request: Vec<_> = io::BufRead::lines(io::BufReader::new(&mut stream))
-                .map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
-            assert!(request.iter().any(|line| line.eq_ignore_ascii_case("Authorization: Bearer example-secret")));
-            let body = r#"{"example\u002dsecret":true}"#;
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        });
-        let result = read_http(&address, Some("example-secret"), &AtomicBool::new(false));
-        responder.join().unwrap();
-        assert_eq!(result.unwrap_err().to_string(), "本机数据源返回了配对凭据");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn rejects_path_aliases_and_devices() {
-        for path in [
-            r"D:\logs\..\secrets.json",
-            r"\\server\share\data.json",
-            r"\\.\pipe\data",
-            r"C:\logs\data.json:stream",
-            r"C:\logs\NUL.txt",
-            "data.json",
-        ] {
-            assert!(grant_file(Path::new(path)).is_err(), "{path}");
-        }
-    }
 }

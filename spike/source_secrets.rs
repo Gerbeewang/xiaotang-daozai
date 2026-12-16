@@ -1,4 +1,4 @@
-//! 将 Windows 凭据项的变更与本地授权记录一起提交。
+//! 将系统凭据项的变更与本地授权记录一起提交。
 use super::*;
 use source_https::{Network, delete_secret, load_secret, save_secret, secret_key};
 

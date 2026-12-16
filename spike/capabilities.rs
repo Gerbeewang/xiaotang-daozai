@@ -147,8 +147,8 @@ pub(super) fn check(runtime: &str, owner: &str, names: &[String]) -> Result<Vec<
     if seen.contains("quota.read") && owner != "status" {
         return Err("AI 额度只读权限仅适用于独立状态页".into());
     }
-    if seen.contains("apps.launch") && (!cfg!(windows) || owner != "status" || !seen.contains("action")) {
-        return Err("本机应用启动需要 Windows 独立状态页和 action 能力".into());
+    if seen.contains("apps.launch") {
+        return Err("Mac 版暂不支持通过插件启动本机应用".into());
     }
     if seen.contains("status.canvas") && !seen.contains("status.page") {
         return Err("自绘画布需要同时声明 status.page".into());

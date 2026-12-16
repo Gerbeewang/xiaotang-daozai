@@ -1612,9 +1612,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn performance_hover_shows_original_filename_without_metadata() {
+    fn performance_hover_shows_original_filename_with_display_name() {
         let ctx = egui::Context::default();
-        let program = Process { name: "Tiny.EXE".into(), ..Default::default() };
+        let program = Process { name: "TinyHelper".into(), system_title: Some("Tiny"), ..Default::default() };
         let mut texts = Vec::new();
         for frame in 0..12 {
             let input = egui::RawInput {
@@ -1634,7 +1634,7 @@ mod tests {
             }).collect();
         }
         assert!(texts.iter().filter(|text| text.as_str() == "Tiny").count() >= 2, "榜单和悬停都应显示短名称：{texts:?}");
-        assert!(texts.iter().any(|text| text == "Tiny.EXE"), "悬停应保留采样的文件名及后缀大小写：{texts:?}");
+        assert!(texts.iter().any(|text| text == "TinyHelper"), "悬停应保留采样的原始进程名：{texts:?}");
     }
 
     fn draw_program_icons(ctx: &egui::Context, names: &[usize]) -> egui::FullOutput {

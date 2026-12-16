@@ -688,11 +688,7 @@ Antigravity 快照可附带 `snapshot.groups`，共最多 32 个额度项。每�
 
 接收器表的 `api_version: 1` 接受 `vid`、`pid` 和 `name`。`api_version: 2` 的每条记录还可声明 `battery_protocol`，取值为[本体已注册的电量读取器](../../src/bt/compat.rs)。支持版本 2 的宿主遇到尚未内置的协议时仍识别接收器，电量显示为未知。旧格式仍可安装。插件清单的 `api` 和 `dataVersion` 均为 `1`。
 
-「设备兼容 → 电量增强」开启后由岛仔校验并启动 HaloBattery 采集组件，关闭后停止采集。自 0.6.72 起，正式包内置采集组件，启用后可离线加载，仍可检查组件更新。兼容包继续独立分发接收器识别表。
-
-索尼 INZONE H9 使用接收器的 COM 接口。大疆 Mic Mini 2 需要接收器的 USB 接口 6 已绑定 WinUSB。采集组件按 Windows USB 物理实例绑定两个接口，和 HID 使用同一套岛仔通信格式。
-
-采集组件从 [vendor/halo-battery/build.ps1](../../vendor/halo-battery/build.ps1) 构建，产物为 Windows x64 的 `daozai-halo.exe`。在 Gitee 插件镜像仓库创建 `wireless-battery-vX.Y.Z` 发行版并上传同名附件，验证匿名下载的文件一致后更新 `master` 上的 `wireless-battery/component.json`，写入 `version`、`size`（字节数）和 `sha256`。岛仔按这份清单校验组件后安装。桌面测试版可从程序旁的 `wireless-battery-test.json` 加载本地验收源，其中包含组件绝对路径 `artifact` 及 `package.size` 和 `package.hash`。
+macOS 版通过系统蓝牙报告和 IORegistry 读取已连接设备的电量。上游 Windows 版的 [HaloBattery 独立采集组件](https://github.com/Renly1994/xiaotang-daozai/tree/main/vendor/halo-battery)及其构建脚本不随本分支分发。
 
 ### 正式分发
 

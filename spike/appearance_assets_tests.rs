@@ -192,22 +192,6 @@ fn save_font_preview(host: &LocalPlugins, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-#[test]
-fn sdk_spike_canvas_font_zip_preserves_assets_and_license() -> Result<()> {
-    use super::super::market;
-
-    let fixture = Fixtures::new()?;
-    let zip = fixture.0.join("font.zip");
-    market::pack(example_font(), &zip)?;
-    let mut archive = zip::ZipArchive::new(fs::File::open(&zip)?)?;
-    assert_eq!(archive.len(), 5);
-    assert!(archive.by_name("OFL.txt")?.size() > 0);
-    assert!(archive.by_name("ZCOOLKuaiLe-Regular.ttf")?.size() > 1024 * 1024);
-    market::submit(&zip, &fixture.0.join("catalog.json"))?;
-    Ok(())
-}
-
 #[test]
 fn appearance_theme_rejects_invalid_colors_fields_and_size() -> Result<()> {
     for invalid in [
@@ -369,51 +353,5 @@ fn appearance_expressions_require_a_bounded_png_atlas_and_keep_other_expressions
     assert!(sheets[Expression::Blush as usize].is_none());
     host.uninstall(id, false)?;
     assert!(host.appearance_pet().is_none());
-    Ok(())
-}
-
-#[cfg(windows)]
-#[test]
-fn appearance_market_installs_and_updates_selected_resources() -> Result<()> {
-    use super::super::market;
-    use std::time::{Duration, Instant};
-
-    let fixture = Fixtures::new()?;
-    let id = "example.market-skin";
-    let source = fixture.pack(
-        id,
-        Kind::Skin,
-        json!({"base":"cream","colors":{"accent":"#113355"}}),
-    )?;
-    let catalog = fixture.0.join("catalog.json");
-    let mut host = LocalPlugins::open(fixture.0.join("installed"));
-    for (version, rgb) in [("1.0.0", [17, 51, 85]), ("1.1.0", [11, 22, 33])] {
-        let mut manifest: Value = serde_json::from_slice(&fs::read(&source)?)?;
-        manifest["version"] = json!(version);
-        fs::write(&source, manifest.to_string())?;
-        let [red, green, blue] = rgb;
-        let accent = format!("#{red:02x}{green:02x}{blue:02x}");
-        fs::write(
-            source.with_file_name(Kind::Skin.entry()),
-            json!({"base":"cream","colors":{"accent":accent}}).to_string(),
-        )?;
-        let zip = fixture.0.join(format!("source-{version}.zip"));
-        market::pack(&source, &zip)?;
-        market::submit(&zip, &catalog)?;
-        host.set_market_catalog(&catalog)?;
-        host.market_action(false, id)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while host.market_busy() {
-            host.poll_market();
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(host.installed(id).is_ok(), "{}", host.notice);
-        if version == "1.0.0" {
-            host.enable(id, true)?;
-            host.select_appearance(Kind::Skin, Some(id))?;
-        }
-        assert_eq!(host.active_skin().unwrap().palette.accent, Some(rgb));
-    }
     Ok(())
 }

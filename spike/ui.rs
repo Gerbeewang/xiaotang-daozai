@@ -189,7 +189,7 @@ pub(super) fn window(kind: &str, path: Option<PathBuf>) -> Result<()> {
     let opts = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         // 与正常岛体一致；测量时可显式恢复旧验证窗口的垂直同步。
-        vsync: !cfg!(windows) || env::var_os("DAOZAI_SPIKE_LEGACY_VSYNC").is_some(),
+        vsync: true,
         viewport: egui::ViewportBuilder::default().with_inner_size([445., 318.]),
         ..Default::default()
     };

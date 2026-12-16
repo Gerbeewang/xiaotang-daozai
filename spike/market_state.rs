@@ -763,8 +763,7 @@ fn cached_official_image(
 ) -> Option<OfficialImage> {
     if let Some(path) = path {
         let cached = (|| {
-            // Windows canonical paths use a verbatim prefix. Normalize the parent only,
-            // leaving the file itself for open_plain_file to validate.
+            // 只解析父目录，文件本身由 open_plain_file 校验。
             let file_path = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
             let file = super::cover::open_plain_file(&file_path, "集市图片缓存不是普通文件").ok()?;
             let mut bytes = Vec::new();
@@ -813,7 +812,7 @@ fn market_prepare_error(error: Box<dyn std::error::Error>) -> String {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
 fn input_status_component_upgrade_keeps_settings_and_enables_the_default_pin() -> Result<()> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();

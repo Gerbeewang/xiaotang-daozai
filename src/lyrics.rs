@@ -265,60 +265,13 @@ pub fn from_plain(raw: &str) -> Lyrics {
     Lyrics { lines, synced: false }
 }
 
-#[path="soda_cache.rs"]
-mod soda_cache;
-#[path="kugou_cache.rs"]
-pub(crate) mod kugou_cache;
-
-pub fn is_soda(source:&str)->bool {source=="汽水音乐" || source.to_ascii_lowercase().contains("sodamusic")}
-
-/// 本地歌词缓存的「版本」：文件修改时间与大小都没变时不必再完整读取。目前只有汽水音乐的单文件缓存可靠适用。
-pub(crate) fn native_fingerprint(source:&str)->Option<(std::time::SystemTime,u64)> {
-    if is_soda(source){return soda_cache::fingerprint();}
-    None
-}
-
-pub(crate) fn read_native(source:&str,track:&str,artist:&str,duration:f64)->Option<Lyrics> {
-    read_native_detail(source,track,artist,duration).ok()
-}
-
-/// 本地缓存读取；未命中时给出原因，供诊断日志使用。
-pub(crate) fn read_native_detail(source:&str,track:&str,artist:&str,duration:f64)->Result<Lyrics,&'static str> {
-    if source.to_ascii_lowercase().contains("kugou") {return kugou_cache::read(track,artist,duration).ok_or("未命中");}
-    if is_soda(source) {
-        let lyrics=parse_krc(&soda_cache::read_detail(track,artist,duration).map_err(|miss|miss.label())?);
-        return if lyrics.synced {Ok(lyrics)}else{Err("缓存歌词无时间轴")};
-    }
-    Err("不支持本地读取")
-}
-
-/// 后台本地轮询（客户端稍后才写好歌词）的结果单独记一行，命中或放弃时各写一次。
-pub(crate) fn log_native(source:&str,track:&str,artist:&str,outcome:&str,elapsed:std::time::Duration) {
-    if cfg!(test) {return;}
-    let line=format!("{} {source} · {track} - {artist} → 本地轮询:{outcome} 用时{}ms\n",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),elapsed.as_millis());
-    crate::resources::append_log(&crate::model::config_dir().join("diagnostics"),"lyrics.log",&line);
-}
-
-/// 返回歌词及是否仍需等待酷狗缓存；等待期间复用已有歌词，不重复访问在线服务。
-pub fn fetch_for_display(source:&str,track:&str,artist:&str,duration:f64,song_id:Option<u64>,cached:Option<Lyrics>)->Result<(Lyrics,bool),FetchError>{
-    fetch_for_display_with(source,track,artist,duration,song_id,cached,false)
-}
-
-/// `manual`：用户手动重试，跳过近期「没有歌词」的记录。网络失败仍不会被记成没有歌词。
-pub fn fetch_for_display_with(source:&str,track:&str,artist:&str,duration:f64,song_id:Option<u64>,cached:Option<Lyrics>,manual:bool)->Result<(Lyrics,bool),FetchError>{
+/// 手动重试跳过近期「没有歌词」的记录，网络错误不写入未命中缓存。
+pub fn fetch_for_display_with(source:&str,track:&str,artist:&str,duration:f64,song_id:Option<u64>,manual:bool)->Result<Lyrics,FetchError>{
     take_trace();
     let _skip=SkipNegative::set(manual);
     let started=std::time::Instant::now();
-    let result=(||{
-        if source.to_ascii_lowercase().contains("kugou"){
-            if let Some(lyrics)=kugou_cache::read(track,artist,duration){trace(||"酷狗本地:命中".into());return Ok((lyrics,false));}
-            trace(||"酷狗本地:无".into());
-            return cached.map(Ok).unwrap_or_else(||fetch(track,artist,duration)).map(|lyrics|(lyrics,true));
-        }
-        fetch_for_source(source,track,artist,duration,song_id).map(|lyrics|(lyrics,false))
-    })();
-    let summary=outcome(&result.as_ref().map(|(lyrics,_)|lyrics.clone()).map_err(Clone::clone));
+    let result=fetch_for_source(source,track,artist,duration,song_id);
+    let summary=outcome(&result);
     let id=song_id.map(|id|format!(" ID={id}")).unwrap_or_default();
     let line=format!("{} {source} · {track} - {artist}{id} → {} → 结果:{summary} 用时{}ms\n",
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
@@ -328,7 +281,7 @@ pub fn fetch_for_display_with(source:&str,track:&str,artist:&str,duration:f64,so
     result
 }
 
-/// 原生缓存优先；未缓存的新歌仍可使用已有在线来源。
+/// 优先读岛仔自己的缓存，未命中时使用在线来源。
 pub fn fetch_for_source(source:&str,track:&str,artist:&str,duration:f64,song_id:Option<u64>)->Result<Lyrics,FetchError> {
     if source.to_ascii_lowercase().contains("qqmusic") {
         let common=cache_path(track,artist,duration);
@@ -348,10 +301,7 @@ pub fn fetch_for_source(source:&str,track:&str,artist:&str,duration:f64,song_id:
             (Err(FetchError::NotFound),Err(error))|(Err(error),_)=>Err(error),
         };
     }
-    if source.to_ascii_lowercase().contains("kugou"){
-        if let Some(lyrics)=kugou_cache::read(track,artist,duration){return Ok(lyrics);}
-    }
-    if source.eq_ignore_ascii_case("cloudmusic.exe"){
+    if source.eq_ignore_ascii_case("cloudmusic"){
         if let Some(id)=song_id.filter(|id|*id>0){
             let path=crate::model::config_dir().join("lyrics").join(format!("netease-{id}.lrc"));
             if let Some(lyrics)=read_cache(&path).filter(|lyrics|!romanized(track,lyrics)){trace(||"本地缓存:命中".into());return Ok(lyrics);}
@@ -372,19 +322,10 @@ pub fn fetch_for_source(source:&str,track:&str,artist:&str,duration:f64,song_id:
             }
         }
     }
-    if is_soda(source) {
-        match soda_cache::read_detail(track,artist,duration) {
-            Ok(raw)=>{
-                let lyrics=parse_krc(&raw);
-                if lyrics.synced {trace(||"汽水本地:命中".into());return Ok(lyrics);}
-                trace(||"汽水本地:无时间轴".into());
-            }
-            Err(miss)=>trace(||format!("汽水本地:{}",miss.label())),
-        }
-    }
     fetch(track,artist,duration)
 }
 
+#[cfg(test)]
 fn parse_krc(raw:&str)->Lyrics {
     if raw.len()>MAX_TEXT || raw.lines().count()>MAX_LINES/2{return rejected_lyrics();}
     static LINE_TAG:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
@@ -871,6 +812,8 @@ fn urlencode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn radio_style_titles_are_split_and_stripped_conservatively(){
         assert_eq!(split_title_artist("晴天 - 周杰伦"),Some(("晴天".into(),"周杰伦".into())));
@@ -996,7 +939,7 @@ mod tests {
     #[test]
     #[ignore="按需验证用户反馈的 QQ 音乐歌曲，只输出同步状态和行数"]
     fn live_qq_reported_track() {
-        let lyrics=fetch_for_source("QQMusic.exe","兰香如故","叶炫清",215.0,None).unwrap();
+        let lyrics=fetch_for_source("QQMusic","兰香如故","叶炫清",215.0,None).unwrap();
         assert!(lyrics.synced && lyrics.lines.len()>10);
         assert!(lyrics.index_at(105.0)>lyrics.index_at(52.0));
         println!("QQ 音乐：同步歌词 {} 行，时间轴正常",lyrics.lines.len());
@@ -1044,29 +987,6 @@ mod tests {
             assert!(matches!(request_json_with_retry(&base,&base,true),Err(FetchError::Unavailable(_))));
             worker.join().unwrap();
         }
-    }
-
-    #[test]
-    #[ignore="需要本机酷狗已缓存这两首歌的原生歌词，用于复现跨来源时间戳偏差"]
-    fn live_kugou_uses_native_timestamps(){
-        for (title,artist,duration,text,expected) in [("一生有你","水木年华",258.951,"因为梦见你离开",22.991f32),("口是心非","张雨生",292.673,"口是心非",65.434f32)]{
-            let lyrics=super::fetch_for_source("kugou",title,artist,duration,None).unwrap();
-            let line=lyrics.lines.iter().find(|line|line.text==text).unwrap();
-            assert!((line.t-expected).abs()<0.002,"{title} 应跟随酷狗原生时间戳：实际 {}，原生 {expected}",line.t);
-            println!("{title} 原生歌词时间戳校验通过：{expected:.3}s");
-        }
-    }
-    use super::*;
-
-    #[test]
-    #[ignore="需要本机酷狗已缓存《谁伴我闯荡》，校验实际短停顿"]
-    fn live_kugou_short_pause_stays_on_previous_line() {
-        let (l,waiting)=fetch_for_display("kugou","谁伴我闯荡","BEYOND",0.0,None,None).unwrap();
-        assert!(!waiting,"应使用酷狗原生歌词");
-        for t in [28.434,29.164,29.863] {
-            assert_eq!(l.lines[l.index_at(t).unwrap()].text,"前面是那方谁伴我闯荡");
-        }
-        assert_eq!(l.lines[l.index_at(29.864).unwrap()].text,"沿路没有指引若我走上");
     }
 
     #[test]
@@ -1442,13 +1362,6 @@ mod tests {
         for _ in 0..100 {trace(||"步骤".into());}
         assert_eq!(take_trace().len(),TRACE_LIMIT,"单次记录有上限");
         assert!(take_trace().is_empty());
-    }
-
-    #[test]
-    fn soda_fingerprint_is_cheap_metadata_only(){
-        // 没有汽水音乐时返回 None，轮询照常读取（读取本身也会立即失败）。
-        if std::env::var_os("APPDATA").is_none(){assert!(native_fingerprint("汽水音乐").is_none());}
-        assert!(native_fingerprint("kugou").is_none(),"酷狗目录的修改时间不可靠，不做跳过");
     }
 
     #[test]

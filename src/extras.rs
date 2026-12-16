@@ -682,7 +682,7 @@ impl App {
                     let code=code.to_owned();
                     self.notice=None;
                     self.code_copied(&code);
-                    _cmds.push(Cmd::Copy(code));
+                    _cmds.push(Cmd::CopyCode(code));
                 }
             }
             return;
@@ -2332,7 +2332,9 @@ impl App {
     pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:impl Into<crate::model::AutostartState>){
         let autostart=autostart.into();
         // 设置弹窗独立于页面的灰显区域。模块关掉后撤下弹窗，避免继续操作。
-        if !self.module_on(crate::app::MAIL_PAGE) {self.mail.form.open=false;}
+        if !self.module_on(crate::app::MAIL_PAGE) || !self.settings_open || self.settings_tab != 7 {
+            self.mail.form = Default::default();
+        }
         if !self.module_on(crate::app::CALENDAR_PAGE) {self.calendar.form.dismiss_add_dialog();}
         if self.task_calendar.form.open && (!self.settings_open || self.settings_tab != 4 || !self.module_on(crate::app::TODO_PAGE)) {
             self.close_task_calendar_form();
@@ -2529,7 +2531,7 @@ impl App {
                         ui.add_enabled_ui(on,|ui|self.performance_settings(ui));
                     }
                     SETTINGS_TAB_WIRELESS=>{
-                        let on=self.settings_feature_header(ui,crate::app::BLUETOOTH_PAGE,crate::tr!("查看蓝牙电量和 2.4G 接收器状态", "Bluetooth battery levels and 2.4 GHz receiver status"),|_,_|{});
+                        let on=self.settings_feature_header(ui,crate::app::BLUETOOTH_PAGE,crate::tr!("查看已连接的蓝牙设备与电量", "Connected Bluetooth devices and battery levels"),|_,_|{});
                         ui.add_enabled_ui(on,|ui|{
                             settings_label(ui,crate::tr!("岛上常驻", "Always on the Island"));
                             settings_card(ui,|ui|{
@@ -2542,8 +2544,12 @@ impl App {
                                     self.wireless_resident_settings(ui);
                                 }
                             });
-                            settings_label(ui,crate::tr!("电量提醒", "Battery Alerts"));
+                            settings_hint(ui,crate::tr!("仅显示已连接的蓝牙设备。部分设备不会向 macOS 报告电量。", "Only connected Bluetooth devices are shown. Some devices do not report battery levels to macOS."));
+                            if let Some(message) = &self.bt_error { settings_hint(ui, message); }
+                            settings_label(ui,crate::tr!("设备提醒", "Device Alerts"));
                             settings_card(ui,|ui|{
+                                setting_row(ui,crate::tr!("连接与断开", "Connections"),crate::tr!("蓝牙设备连接或断开时提醒", "Notify when a Bluetooth device connects or disconnects"),&mut self.settings.bluetooth_notifications);
+                                settings_separator(ui);
                                 setting_row(ui,crate::tr!("岛上提示", "Island Alerts"),crate::tr!("接上电源、充满或电量偏低时提醒", "Show alerts when plugged in, fully charged, or low"),&mut self.settings.bluetooth_battery_notifications);
                             });
                         });
@@ -2646,7 +2652,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("本机邮箱记录，暂不支持收信", "Local mail records. Receiving mail is unavailable."),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("本机日历、日程提醒与 .ics 导入", "Local calendar, event alerts, and .ics imports"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、内存、网络与磁盘", "CPU, memory, network, and disk"),crate::tr!("当前版本暂不支持蓝牙设备监测", "Bluetooth monitoring is unavailable in this version"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans")];
+                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("新邮件提醒、验证码与邮件阅读", "New mail, codes and message reader"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("本机日历、日程提醒与 .ics 导入", "Local calendar, event alerts, and .ics imports"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、内存、网络与磁盘", "CPU, memory, network, and disk"),crate::tr!("已连接的蓝牙设备与电量", "Connected Bluetooth devices and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans")];
                             settings_hint(ui,crate::tr!("拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -3081,33 +3087,174 @@ impl App {
                         });
                     }
                     7=>{
-                        let on = self.settings_feature_header(ui, crate::app::MAIL_PAGE,
-                            crate::tr!("管理本机保留的邮箱记录", "Manage local mail records"), |_,_| {});
-                        self.mail.form = Default::default();
-                        settings_card(ui, |ui| {
-                            ui.label(egui::RichText::new(crate::tr!("邮箱连接暂不可用", "Mail connections unavailable")).strong());
-                            settings_hint(ui, crate::mail::unavailable_message());
+                        let mut add_mail=false;
+                        let on=self.settings_feature_header(ui,crate::app::MAIL_PAGE,crate::tr!("通过 IMAP 收信，查看新邮件和验证码", "IMAP mail and verification code alerts"),|_,_|{});
+                        ui.add_enabled_ui(on,|ui|{
+                        settings_label(ui,crate::tr!("设置", "Settings"));
+                        settings_card(ui,|ui|{
+                            setting_row(ui,crate::tr!("仅提醒验证码邮件", "Only Alert for Verification Codes"),crate::tr!("所有邮箱共用。其他邮件静默收进列表，可随时查看。", "Applies to all accounts. Other mail still appears in the inbox."),&mut self.settings.mail_code_only_notifications);
+                            ui.separator();
+                            setting_row(ui,crate::tr!("验证码高亮", "Highlight Verification Codes"),crate::tr!("识别到验证码时在岛上放大显示，点击即复制", "Show a large code on the island. Click to copy."),&mut self.settings.mail_code);
+                            let sync_before=self.settings.mail_sync_operations;
+                            ui.add_enabled_ui(self.mail.manage.pending.is_empty(),|ui|{
+                                setting_row(ui,crate::tr!("同步邮件操作到邮箱", "Sync Mail Changes"),crate::tr!("已读、删除和恢复同步到邮箱；关闭时只整理岛仔里的记录，切换不会补交之前的操作", "Sync read, delete, and restore actions to your mail server. Changes made while this setting is off stay in Daozai."),&mut self.settings.mail_sync_operations);
+                            });
+                            if sync_before!=self.settings.mail_sync_operations{self.mail_manage_mode_changed();}
+                            ui.separator();
+                            ui.horizontal(|ui|{
+                                ui.vertical(|ui|{
+                                    ui.spacing_mut().item_spacing.y=2.0;
+                                    ui.label(egui::RichText::new(crate::tr!("会议提前", "Meeting Alert Lead Time")).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
+                                    ui.label(egui::RichText::new(crate::tr!("{} 分钟 · 与日程共用", "{} min · Shared with Calendar";self.settings.mail_ics)).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.button(crate::tr!("在日程中设置 ›", "Open Calendar Settings ›")).clicked(){self.settings_tab=8;}});
+                            });
+                            settings_advanced(ui,"settings-mail-advanced",|ui|{
+                                setting_choices(ui,crate::tr!("验证码隐藏", "Hide Codes"),&mut self.settings.mail_code_hide_seconds,[30,60,300],crate::tr!("秒", "s"));
+                                settings_hint(ui,crate::tr!("明确有效时长更短时提前隐藏；隐藏不代表失效，主动查看后 15 秒再次隐藏。", "Codes with a shorter expiration hide sooner. Revealed codes hide again after 15 seconds."));
+                                setting_choices(ui,crate::tr!("检查间隔", "Check Interval"),&mut self.settings.mail_interval,[60,120,300],crate::tr!("秒", "s"));
+                                settings_hint(ui,crate::tr!("支持推送的邮箱实时收信；间隔只用于不支持推送的邮箱。", "Accounts with push get mail in real time. This interval applies to the other accounts."));
+                            });
                         });
-                        if !self.mail.accounts.is_empty() {
-                            settings_label(ui, crate::tr!("邮箱账号", "Mail Accounts"));
-                            ui.add_enabled_ui(on, |ui| settings_card(ui, |ui| {
-                                let mut remove = None;
-                                for (i, account) in self.mail.accounts.iter().enumerate() {
-                                    if i > 0 { ui.separator(); }
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(&account.email);
-                                        if ui.button(crate::tr!("删除", "Remove")).clicked() { remove = Some(i); }
-                                    });
+                        ui.horizontal(|ui|{
+                            settings_label(ui,crate::tr!("邮箱账号", "Mail Accounts"));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM),|ui|{if ui.button(crate::tr!("＋ 添加邮箱", "＋ Add Account")).clicked(){add_mail=true;}});
+                        });
+                        settings_card(ui,|ui|{
+                            if self.mail.accounts.is_empty(){ui.label(egui::RichText::new(crate::tr!("还没有邮箱。点「＋ 添加邮箱」，保存后自动连接。", "Add a mail account to connect.")).size(12.0).color(settings_color(ctx,Color32::from_gray(195),Color32::from_gray(60))));}
+                            let total=self.mail.accounts.len();
+                            let(mut changed,mut remove,mut test)=(false,None,None);
+                            for i in 0..total{
+                                let(email,provider)=(self.mail.accounts[i].email.clone(),self.mail.accounts[i].provider);
+                                let mut on=self.mail.accounts[i].enabled;
+                                let status=if on {self.mail.status_of(&email).label()} else {crate::tr!("已停用", "Disabled").to_owned()};
+                                if i>0{ui.separator();}
+                                ui.label(egui::RichText::new(&email).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
+                                ui.label(egui::RichText::new(format!("{} · {}",provider.label(),status)).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
+                                ui.horizontal(|ui|{
+                                    if ui.add_enabled(self.mail.testing.is_none(),egui::Button::new(crate::tr!("测试", "Test")).min_size(egui::vec2(66.0,30.0))).clicked(){test=Some(i);}
+                                    if ui.add_sized([66.0,30.0],egui::Button::new(crate::tr!("删除", "Remove"))).clicked(){remove=Some(i);}
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(crate::tr!("启用", "Enabled")).size(12.0).color(settings_color(ctx,Color32::from_gray(190),Color32::from_gray(65))));
+                                    if switch(ui,&mut on){let mut accounts = self.mail.accounts.clone();
+                                        accounts[i].enabled = on;
+                                        match crate::mail::try_save_accounts(&accounts) {
+                                            Ok(()) => { self.mail.accounts = accounts; changed = true; }
+                                            Err(error) => self.mail.note = error,
+                                        }}
+                                });
+                            }
+                            if changed{self.mail_accounts_changed();}
+                            if let Some(i)=remove{
+                                let email=self.mail.accounts[i].email.clone();
+                                self.mail.note = match self.remove_mail_account(i) {
+                                    Ok(()) => crate::tr!("{email}：已从岛仔移除", "{email}: Removed from Daozai";),
+                                    Err(error) => error,
+                                };
+                            }
+                            if let Some(i)=test{
+                                let account=self.mail.accounts[i].clone();
+                                if let Err(error)=account.endpoint(){
+                                    self.mail.note=error;
+                                }else{
+                                    self.mail.testing=Some(account.email.clone());
+                                    self.mail.note=crate::tr!("{}：正在测试连接…", "{}: Testing connection…";account.email);
+                                    self.pending.push(Cmd::MailTest(account,String::new()));
                                 }
-                                if let Some(i) = remove {
-                                    let email = self.mail.accounts.remove(i).email;
-                                    self.mail.status.remove(&email.to_ascii_lowercase());
-                                    self.mail_accounts_changed();
-                                }
-                            }));
-                        }
+                            }
+                            if !self.mail.note.is_empty(){ui.add_space(3.0);ui.add(egui::Label::new(egui::RichText::new(&self.mail.note).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75)))).wrap());}
+                        });
+                        });
                         #[cfg(feature="sdk-js")]
-                        self.plugins.settings(ui, "mail", on);
+                        self.plugins.settings(ui,"mail",on);
+                        // 添加邮箱：一次性的长表单放进弹窗，页面上只保留账号列表。
+                        let form_id=egui::Id::new("settings-mail-add");
+                        if add_mail {self.mail.form.open=true;self.mail.note.clear();}
+                        if self.mail.form.open {
+                            let mut close=false;
+                            let modal=egui::Modal::new(form_id).frame(settings_modal_frame(ctx)).backdrop_color(Color32::from_black_alpha(110)).show(ctx,|ui|{
+                            ui.set_width(440.0_f32.min((ctx.screen_rect().width() - 54.0).max(280.0)));
+                            settings_apply_style(ui);if settings_modal_title(ui,crate::tr!("添加邮箱", "Add Mail Account")){close=true;}
+                            egui::ScrollArea::vertical().id_salt("mail-form-content")
+                                .max_height((ctx.screen_rect().height()-110.0).max(145.0))
+                                .auto_shrink([false,true]).show(ui,|ui|{
+                            ui.spacing_mut().item_spacing.y=8.0;
+                            settings_control_row(ui,crate::tr!("邮箱服务", "Provider"),56.0,|ui|{
+                                let width=if crate::locale::is_english(){188.0}else{160.0};
+                                egui::ComboBox::from_id_salt("mail-provider").width(width).selected_text(self.mail.form.provider.label()).show_ui(ui,|ui|{
+                                    for p in crate::mail::Provider::ALL{if ui.selectable_label(self.mail.form.provider==p,p.label()).clicked(){self.mail.form.provider=p;self.mail.form.password.clear();self.mail.form.show=false;self.mail.note.clear();}}
+                                }).response
+                            });
+                            ui.add_space(5.0);
+                            let microsoft=self.mail.form.provider==crate::mail::Provider::Microsoft;
+                            ui.label(egui::RichText::new(if microsoft{crate::tr!("连接微软邮箱", "Connect a Microsoft Account")}else{crate::tr!("获取授权码或专用密码", "Get an app password or authorization code")}).size(12.5).strong());
+                            ui.add(egui::Label::new(egui::RichText::new(self.mail.form.provider.hint()).size(12.0).color(settings_color(ctx,Color32::from_gray(200),Color32::from_gray(55)))).wrap());
+                            let (label,url)=self.mail.form.provider.setup_link();
+                            if !url.is_empty() && ui.link(label).clicked(){self.pending.push(Cmd::OpenUrl(url.into()));}
+                            ui.add_space(8.0);
+                            let mut target_changed=false;
+                            if self.mail.form.provider==crate::mail::Provider::Custom {
+                                target_changed |= settings_control_row(ui,crate::tr!("IMAP 主机", "IMAP Host"),80.0,|ui|{ui.text_edit_singleline(&mut self.mail.form.custom.host)}).changed();
+                                target_changed |= settings_control_row(ui,crate::tr!("TLS 端口", "TLS Port"),80.0,|ui|{ui.add(egui::DragValue::new(&mut self.mail.form.custom.port).range(1..=65535))}).changed();
+                                target_changed |= settings_control_row(ui,crate::tr!("登录用户名", "Username"),80.0,|ui|{ui.add(egui::TextEdit::singleline(&mut self.mail.form.custom.username).vertical_align(egui::Align::Center).hint_text(crate::tr!("留空使用邮箱地址", "Leave blank to use your email address")))}).changed();
+                            }
+                            if !microsoft{
+                            let input_width=(ui.available_width()-56.0-48.0-2.0*ui.spacing().item_spacing.x).max(100.0);
+                            target_changed |= settings_control_row(ui,crate::tr!("邮箱", "Email"),56.0,|ui|{
+                                ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.mail.form.email).vertical_align(egui::Align::Center).hint_text(crate::tr!("输入邮箱地址", "Enter email address")))
+                            }).changed();
+                            if target_changed {
+                                self.mail.form.password.clear();
+                                self.mail.form.show=false;
+                                self.mail.note.clear();
+                            }
+                            let target = crate::mail::Account {
+                                custom: (self.mail.form.provider == crate::mail::Provider::Custom).then(|| self.mail.form.custom.clone()),
+                                email: self.mail.form.email.trim().to_owned(),
+                                provider: self.mail.form.provider,
+                                enabled: true,
+                            };
+                            let unsupported=target.requires_microsoft_oauth();
+                            if unsupported{ui.add(egui::Label::new(crate::mail::Provider::Microsoft.hint()).wrap());}
+                            if !unsupported {
+                            settings_control_row(ui,crate::tr!("授权码", "App Password"),56.0,|ui|{
+                                let field=ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.mail.form.password).vertical_align(egui::Align::Center).password(!self.mail.form.show).hint_text(crate::tr!("输入邮箱授权码", "Enter mail app password")));
+                                if ui.add_sized([48.0,30.0],egui::Button::new(if self.mail.form.show{crate::tr!("隐藏", "Hide")}else{crate::tr!("显示", "Show")})).clicked(){self.mail.form.show=!self.mail.form.show;}
+                                field
+                            });
+                            ui.horizontal(|ui|{
+                                let test = ui.add_enabled(self.mail.testing.is_none(),egui::Button::new(crate::tr!("测试连接", "Test Connection"))).clicked();
+                                let save = ui.add_enabled(self.mail.testing.is_none(),egui::Button::new(crate::tr!("保存并开始监控", "Save and Connect"))).clicked();
+                                if test || save {
+                                    let email = target.email.clone();
+                                    if !email.split_once('@').is_some_and(|(name,host)| !name.is_empty() && !host.is_empty() && !host.contains('@')) || email.chars().any(|c|c.is_control()||c.is_whitespace()){self.mail.note=crate::tr!("请先填邮箱地址", "Enter an email address.").into();}
+                                    else if let Err(error)=target.endpoint(){self.mail.note=error;}
+                                    else if self.mail.form.password.is_empty(){self.mail.note=crate::tr!("请先填授权码（不是邮箱登录密码）", "Enter an app password or authorization code.").into();}
+                                    else if test {
+                                        self.mail.testing=Some(email.clone());
+                                        self.mail.note=crate::tr!("{email}：正在测试连接…", "{email}: Testing connection…";);
+                                        self.pending.push(Cmd::MailTest(target, self.mail.form.password.clone()));
+                                    } else {
+                                        match self.save_mail_account(target) {
+                                            Ok(()) => {
+                                                self.mail.note=crate::tr!("{email}：已保存", "{email}: Saved";);
+                                                close = true;
+                                            }
+                                            Err(error) => self.mail.note = error,
+                                        }
+                                    }
+                                }
+                            });
+                            ui.label(egui::RichText::new(crate::tr!("授权码保存在此 Mac 的钥匙串中。", "App passwords are stored in your Mac keychain.")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
+                            }
+                            }
+                            if !self.mail.note.is_empty(){ui.add_space(3.0);ui.add(egui::Label::new(egui::RichText::new(&self.mail.note).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75)))).wrap());}
+                            });
+                            });
+                            if close || modal.should_close() {
+                                self.mail.form = Default::default();
+                            }
+                        }
                     }
                     8=>{
                         ui.spacing_mut().item_spacing.y=4.0;
@@ -3163,7 +3310,6 @@ impl App {
                     }
                 });
             });
-            self.avoidance.dialog(ctx,&mut self.settings);
             if before!=format!("{:?}",self.settings){self.settings.save();}
             ctx.set_style(original_style);
         });

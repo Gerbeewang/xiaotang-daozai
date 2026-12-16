@@ -1,5 +1,5 @@
 //! Gemini 网页订阅额度，接口与字段映射参考 CodexBar 的 gemini-web 插件。
-//! 浏览器连接只在用户点击时读取会话；会话由 Windows DPAPI 加密保存。
+//! 保留旧版会话格式与额度解析。
 use super::{Account,Snapshot,Window};
 use serde_json::{json,Value};
 use std::{fs,io::Read,path::PathBuf,sync::{mpsc,Arc,atomic::{AtomicBool,Ordering}}};

@@ -133,12 +133,20 @@ fn wgpu_out_of_memory(location: &str, message: &str) -> bool {
 
 /// 自动重启的新进程：等上一个岛仔退出（最多 15 秒）再继续，避免单实例检查把自己挡住。
 pub fn wait_for_previous_instance() {
-    let mut args = std::env::args();
-    while let Some(arg) = args.next() {
-        if arg != "--restart-after" { continue; }
-        let Some(pid) = args.next().and_then(|v| v.parse::<u32>().ok()) else { return };
-        let _ = pid;
-        return;
+    let mut args = std::env::args_os();
+    if !args.any(|arg| arg == "--restart-after") { return; }
+    if let Some(pid) = args.next().and_then(|arg| arg.to_str()?.parse::<libc::pid_t>().ok()) {
+        wait_for_exit(pid);
+    }
+}
+
+fn wait_for_exit(pid: libc::pid_t) {
+    use std::time::{Duration, Instant};
+    if pid <= 0 || pid == std::process::id() as libc::pid_t { return; }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    // SAFETY: 只探测单个正 PID，信号 0 不会向目标进程发送信号。
+    while Instant::now() < deadline && unsafe { libc::kill(pid, 0) } == 0 {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -246,6 +254,21 @@ mod tests {
         assert!(!std::fs::read_to_string(&path).unwrap().contains("OpenGL"));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn restart_waits_for_previous_process_to_exit() {
+        let mut child = std::process::Command::new("/bin/sleep").arg("0.2").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        // 父进程负责回收子进程，避免已退出的僵尸进程仍占着 PID。
+        let reaper = std::thread::spawn(move || child.wait().unwrap());
+        wait_for_exit(pid);
+        let still_alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(reaper.join().unwrap().success());
+        assert!(!still_alive);
+        for invalid in [0, -1, std::process::id() as libc::pid_t] {
+            wait_for_exit(invalid);
+        }
     }
 
     #[test]

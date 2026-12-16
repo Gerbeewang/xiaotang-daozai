@@ -10,7 +10,7 @@ use crate::{
 };
 use eframe::egui;
 use std::collections::{BTreeSet, VecDeque};
-use url::{Host, Url};
+use url::Url;
 
 const MAX_QUEUED_STATUS_ACTIONS: usize = 12;
 
@@ -119,10 +119,6 @@ pub(super) enum Call {
     Interaction { id: String, form: Values, outcome: InteractionOutcome, entry: Option<PinnedEntry> },
     Event(FocusFinished),
     HostEvent(EventName, Value),
-    #[cfg(windows)]
-    WriteResult { id: String, result: Value },
-    #[cfg(windows)]
-    Selection { started: std::time::Instant, text: String },
 }
 
 impl Call {
@@ -138,16 +134,6 @@ impl Call {
             Self::Action { entry, .. } | Self::Interaction { entry, .. } => entry.as_ref(),
             _ => current,
         }
-    }
-
-    #[cfg(windows)]
-    pub(super) fn can_request_host_launch(&self) -> bool {
-        matches!(self, Self::Action { .. })
-    }
-
-    #[cfg(windows)]
-    pub(super) fn write_action_id(&self) -> Option<&str> {
-        match self { Self::Action { id, .. } => Some(id), _ => None }
     }
 
     pub(super) fn host_event_id(&self, name: EventName) -> Option<&str> {
@@ -168,11 +154,6 @@ impl Call {
                 input["action"] = json!({ "id": id, "form": form, "interaction": outcome });
                 "JSON.stringify(action(__input))"
             }
-            #[cfg(windows)]
-            Self::WriteResult { id, result } => {
-                input["action"] = json!({ "id": id, "form": {}, "lastWrite": result });
-                "JSON.stringify(action(__input))"
-            }
             Self::Event(event) => {
                 input["event"] = json!(event);
                 "JSON.stringify(event(__input))"
@@ -180,13 +161,6 @@ impl Call {
             Self::HostEvent(name, mut event) => {
                 event["name"] = json!(name);
                 input["event"] = event;
-                "JSON.stringify(event(__input))"
-            }
-            #[cfg(windows)]
-            Self::Selection { text, .. } => {
-                input["event"] = json!({
-                    "name": EventName::SelectionTriggered, "at": chrono::Utc::now().timestamp(), "text": text,
-                });
                 "JSON.stringify(event(__input))"
             }
         }
@@ -237,18 +211,6 @@ impl NoticeHistory {
         self.ids.is_empty()
     }
 
-    #[cfg(windows)]
-    fn accept(&mut self, id: &str, now_ms: i64) -> bool {
-        if self
-            .last_ms
-            .is_some_and(|last| now_ms.saturating_sub(last) < 60_000)
-            || !self.ids.insert(id.to_owned())
-        {
-            return false;
-        }
-        self.last_ms = Some(now_ms);
-        true
-    }
 }
 
 #[derive(Serialize)]
@@ -368,25 +330,6 @@ impl InteractionState {
         self.calls.get(id).is_none_or(|queue| queue.len() < MAX_QUEUED_STATUS_ACTIONS)
     }
 
-    #[cfg(windows)]
-    pub(super) fn queue_selection(&mut self, id: String, started: std::time::Instant, text: String) {
-        let queue = self.calls.entry(id).or_default();
-        queue.retain(|call| !matches!(call, Call::Selection { .. }));
-        queue.push_back(Call::Selection { started, text });
-    }
-
-    #[cfg(windows)]
-    pub(super) fn discard_selections(&mut self, active: Option<&str>) {
-        self.calls.retain(|id, queue| {
-            queue.retain(|call| match call {
-                Call::Selection { started, .. } => active == Some(id.as_str())
-                    && started.elapsed() < super::plugin_selection::MAX_AGE,
-                _ => true,
-            });
-            !queue.is_empty()
-        });
-    }
-
     pub(super) fn pop_call(&mut self, id: &str) -> Call {
         let Some(queue) = self.calls.get_mut(id) else {
             return Call::Refresh;
@@ -446,51 +389,9 @@ impl Manifest {
         self.subscribes_to(EventName::DeviceUse)
     }
 
-    // 只有已声明的精确域名可以跳过确认。新能力不授予 HTTP 读取权限。
-    fn open_action_url(&self, raw: &str) -> Option<(Url, bool)> {
-        #[cfg(not(windows))]
-        let _ = raw;
-        #[cfg(not(windows))]
-        return None;
-        #[cfg(windows)]
-        self.windows_action_url(raw)
-    }
-
-    #[cfg(windows)]
-    fn windows_action_url(&self, raw: &str) -> Option<(Url, bool)> {
-        if raw.len() > 2048
-            || raw.chars().any(|ch| ch.is_control() || ch == '\\')
-            || !raw.get(..8)?.eq_ignore_ascii_case("https://")
-            || raw[8..].split(['/', '?', '#']).next().is_none_or(|authority| {
-                authority.is_empty() || authority.contains('@')
-            })
-        {
-            return None;
-        }
-        let url = Url::parse(raw).ok()?;
-        let Host::Domain(host) = url.host()? else {
-            return None;
-        };
-        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
-            || url.port_or_known_default() != Some(443)
-        {
-            return None;
-        }
-        let listed = self.network.as_ref().is_some_and(|network| {
-            network.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))
-        });
-        if listed {
-            return Some((url, false));
-        }
-
-        // 非白名单地址只能走用户确认。拒绝本机名、IP 字面量与非标准端口。
-        let domain = host.trim_end_matches('.');
-        (self.has_capability("browser.open")
-            && !raw.chars().any(char::is_whitespace)
-            && super::source_https::valid_host(domain)
-            && !domain.ends_with(".localhost")
-            && !domain.ends_with(".local"))
-        .then_some((url, true))
+    // Mac 版尚未实现插件链接授权。
+    fn open_action_url(&self, _raw: &str) -> Option<(Url, bool)> {
+        None
     }
 
     pub(super) fn check_action_links(&self, status: &PluginStatus) -> Result<()> {
@@ -498,7 +399,7 @@ impl Manifest {
             .chain(status.items.iter().filter_map(|item| item.open.as_deref()));
         for link in links {
             if self.open_action_url(link).is_none() {
-                return Err(fail("动作链接须为允许的 HTTPS 地址；未声明域名需要 browser.open"));
+                return Err(fail("Mac 版暂不支持插件打开链接"));
             }
         }
         Ok(())
@@ -512,7 +413,7 @@ impl Manifest {
                 }
                 if let Hit::Open(url) = hit {
                     if self.open_action_url(url).is_none() {
-                        return Err(fail("动作链接须为允许的 HTTPS 地址；未声明域名需要 browser.open"));
+                        return Err(fail("Mac 版暂不支持插件打开链接"));
                     }
                 }
             }
@@ -608,38 +509,6 @@ impl LocalPlugins {
         self.interactions.pinned_action_results.pop_front()
     }
 
-    #[cfg(windows)]
-    pub(super) fn device_use_granted(&self, id: &str) -> bool {
-        self.records.get(id).is_some_and(|record| {
-            record.device_use_granted && record.subscribes_to(EventName::DeviceUse)
-        })
-    }
-
-    #[cfg(windows)]
-    pub(super) fn set_device_use_grant(&mut self, id: &str, enabled: bool) -> Result<()> {
-        let mut record = self.installed(id)?;
-        if !record.subscribes_to(EventName::DeviceUse) {
-            return Err(fail("此插件未声明摄像头和麦克风的使用状态事件"));
-        }
-        if record.device_use_granted != enabled {
-            record.device_use_granted = enabled;
-            self.put(id, record)?;
-            self.forget_view(id);
-        }
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    pub(super) fn tick_device_use(&mut self, tasks_on: bool, calendar_on: bool, quota_on: bool) {
-        let subscribers = self.records.iter().filter_map(|(id, record)| {
-            (record.enabled && record.device_use_granted && record.subscribes_to(EventName::DeviceUse)
-                && record.owner_on(tasks_on, calendar_on, quota_on)).then(|| id.clone())
-        }).collect();
-        for (id, snapshot) in self.device_use.poll(subscribers) {
-            self.queue_host_event(&id, EventName::DeviceUse, snapshot);
-        }
-    }
-
     pub(super) fn queue_host_event(&mut self, id: &str, name: EventName, event: Value) -> bool {
         if name == EventName::SelectionTriggered {
             return false;
@@ -647,11 +516,6 @@ impl LocalPlugins {
         if !self.records.get(id).is_some_and(|record| record.enabled && record.subscribes_to(name)) {
             return false;
         }
-        #[cfg(windows)]
-        if name == EventName::DeviceUse && !self.device_use_granted(id) {
-            return false;
-        }
-        #[cfg(not(windows))]
         if name == EventName::DeviceUse {
             return false;
         }
@@ -786,10 +650,6 @@ impl LocalPlugins {
                 pinned_elapsed: None,
             };
             live = crate::plugin_canvas_ui::draw_live_with_pet(card, id, canvas, area, theme, options, pet_sheets.clone(), |name, pixels, fit| {
-                #[cfg(windows)]
-                if let Some(key) = crate::plugin_canvas::app_image_key(name) {
-                    return record.launch_apps.get(key)?.texture(ctx, key);
-                }
                 package.canvas_images.get(name)?.texture(ctx, name, pixels, fit)
             });
             if live.timed_out && !record.from_market {
@@ -976,10 +836,6 @@ impl LocalPlugins {
     }
 
     fn source_settings_refreshing(&self, id: &str) -> bool {
-        #[cfg(windows)]
-        if self.source_settings_pending.contains(id) {
-            return true;
-        }
         self.jobs.get(id).is_some_and(|job| job.settings_refresh)
     }
 
@@ -1094,47 +950,6 @@ impl LocalPlugins {
         true
     }
 
-    #[cfg(windows)]
-    pub(crate) fn take_script_notices(
-        &mut self,
-        enabled: bool,
-        now_ms: i64,
-    ) -> Vec<crate::plugin_notice::Event> {
-        use crate::plugin_notice::{Completion, Event};
-        let pending = std::mem::take(&mut self.interactions.notices);
-        if !enabled {
-            return Vec::new();
-        }
-        pending
-            .into_iter()
-            .filter_map(|(id, notice)| {
-                let mut record = self.records.get(&id)?.clone();
-                if !record.notice_history.accept(&notice.id, now_ms) {
-                    return None;
-                }
-                let name = record.package.as_ref()?.manifest.name.clone();
-                let data = serde_json::to_vec(&record).ok()?;
-                // 提醒回执和私有数据共用可重启读取的原子快照。
-                if data.len() > 2 * 1024 * 1024
-                    || crate::model::atomic_write(&self.path(&id), &data).is_err()
-                {
-                    return None;
-                }
-                self.records.insert(id.clone(), record);
-                Some(Event::Completed(Completion {
-                    source: format!("sdk:{id}"),
-                    name,
-                    id: notice.id,
-                    session: None,
-                    markdown: notice.body.unwrap_or_default(),
-                    title: Some(notice.title),
-                    icon: notice.icon.as_deref().and_then(crate::plugin_setting_catalog::icon_path),
-                    action_label: None,
-                    interaction: None,
-                }))
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]

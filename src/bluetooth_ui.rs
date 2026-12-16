@@ -437,8 +437,16 @@ impl App {
         }
         if devices.is_empty(){
             crate::extras::device_icon(c,DeviceKind::Other,191.5,51.0,36.0);
-            c.text(209.5,112.0,if env.bt_ready{crate::tr!("还没有连接的设备", "No connected devices")}else{crate::tr!("正在读取无线设备", "Reading wireless devices")},13.0,W::Semibold,theme::WHITE,H::Center);
-            c.text(209.5,135.0,crate::tr!("连接蓝牙设备或插入支持的 2.4G 接收器", "Connect a Bluetooth device or a supported 2.4 GHz receiver"),10.5,W::Regular,theme::DIM,H::Center);return;
+            let (title, hint) = if let Some(message) = env.bt_error.as_deref() {
+                (crate::tr!("暂时无法读取蓝牙设备", "Bluetooth unavailable"), message)
+            } else if env.bt_ready {
+                (crate::tr!("还没有连接的设备", "No connected devices"), crate::tr!("请在系统设置的「蓝牙」中连接设备", "Connect a device in System Settings → Bluetooth"))
+            } else {
+                (crate::tr!("正在读取无线设备", "Reading wireless devices"), crate::tr!("正在向 macOS 查询已连接的设备", "Checking connected devices with macOS"))
+            };
+            c.text(209.5,112.0,title,13.0,W::Semibold,theme::WHITE,H::Center);
+            c.text(209.5,135.0,&c.fit(hint,10.5,W::Regular,343.0),10.5,W::Regular,theme::DIM,H::Center);
+            return;
         }
         let per_page=if devices.len()<=6 {devices.len()} else {4};
         let pages=devices.len().div_ceil(per_page);self.wireless_offset=self.wireless_offset.min(pages-1);

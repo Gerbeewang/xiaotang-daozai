@@ -3,6 +3,8 @@ mod state;
 pub use state::{AirPodsBattery,Device,DeviceKind,BatterySource,BatteryReading,FRESH_FOR};
 
 mod bas;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 #[cfg(test)]
 mod airpods;
 pub mod compat;
@@ -88,26 +90,55 @@ fn device_kind(name: &str, classic: bool, class: Option<u32>) -> DeviceKind {
     }
 }
 
-/// 释放服务会唤醒后台线程并取消未完成的蓝牙读取。
+/// 释放最后一个发送端会唤醒后台线程并取消未完成的读取。
 pub struct Service {
     pub rx: std::sync::mpsc::Receiver<Vec<Device>>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _stop: std::sync::mpsc::Sender<()>,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
-impl Drop for Service {
-    fn drop(&mut self) {self.stop.store(true,std::sync::atomic::Ordering::Relaxed);}
-}
-pub fn spawn(store:compat::Store)->Service {
-    let (tx,rx)=std::sync::mpsc::sync_channel(1);
-    let stop=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    {
-        let _=(tx,store);
-        Service{rx,stop}
+impl Service {
+    pub fn error(&self) -> Option<String> {
+        self.failed.load(std::sync::atomic::Ordering::Relaxed).then(|| {
+            crate::tr!("请检查系统设置中的蓝牙状态，岛仔会自动重试", "Check Bluetooth in System Settings. Daozai will retry.").to_owned()
+        })
     }
+}
+pub fn spawn(_store: compat::Store) -> Service {
+    use std::sync::{atomic::AtomicBool, mpsc, Arc};
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (stop, cancel) = mpsc::channel();
+    let failed = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "macos")]
+    {
+        let error = failed.clone();
+        if std::thread::Builder::new().name("bluetooth".into())
+            .spawn(move || macos::run(tx, cancel, error)).is_err()
+        {
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    drop((tx, cancel));
+    Service { rx, _stop: stop, failed }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "在本机读取已连接设备，仅输出设备数量和有电量读数的数量"]
+    fn live_mac_connected_devices() {
+        let service = spawn(Default::default());
+        let devices = service.rx.recv_timeout(std::time::Duration::from_secs(18))
+            .unwrap_or_else(|_| panic!("Bluetooth snapshot failed: {:?}", service.error()));
+        assert!(service.error().is_none());
+        assert!(devices.iter().all(|d| !d.id.is_empty() && !d.name.is_empty() && d.battery.is_none_or(|v| v <= 100)));
+        println!("{} connected, {} reporting battery", devices.len(),
+            devices.iter().filter(|d| d.battery.is_some()).count());
+    }
+
     #[test]
     fn identifies_connected_audio_and_input_devices() {
         assert_eq!(device_kind("OpenMove by Shokz", true, Some(0x240418)), DeviceKind::Bone);

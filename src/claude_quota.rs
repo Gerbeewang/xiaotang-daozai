@@ -108,8 +108,9 @@ pub(super) fn fetch(account:&Account)->Result<Snapshot,String>{
     if account.slot.as_deref()!=Some(slot.as_str()){return Err("Claude 本地账号已变化，请重新连接".into());}
     snapshot.windows.sort_by_key(|w|w.seconds);Ok(snapshot)
 }
-pub(super) fn code_path()->PathBuf{
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s|!s.is_empty()).map(PathBuf::from).unwrap_or_else(||std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude")).join(CODE_USAGE)
+pub(super) fn code_path()->Option<PathBuf>{
+    let dir=super::absolute_dir("CLAUDE_CONFIG_DIR").or_else(||super::user_home().map(|home|home.join(".claude")))?;
+    Some(dir.join(CODE_USAGE))
 }
 pub(super) fn install_code_collector(path:&Path)->Result<(),String>{
     code_identity(path)?;let dir=path.parent().ok_or("未找到 Claude Code 目录")?;let settings_path=dir.join("settings.json");

@@ -50,8 +50,14 @@ impl State {
         let cache:serde_json::Value=std::fs::read(path).ok()
             .and_then(|raw|serde_json::from_slice(&raw).ok()).unwrap_or_default();
         for a in &state.config.accounts {
-            if a.provider==Provider::ZCode{
-                state.rows.insert(a.id.clone(),Err(quota::ZCODE_RECONNECT.into()));
+            if !a.provider.can_connect(){
+                let reason=crate::tr!("Mac 版暂不支持连接此服务。","This service is unavailable on macOS.");
+                if let Some(snapshot)=a.cached_snapshot(&cache){
+                    state.rows.insert(a.id.clone(),Ok(snapshot));
+                    state.stale.insert(a.id.clone(),reason.into());
+                }else{
+                    state.rows.insert(a.id.clone(),Err(reason.into()));
+                }
                 continue;
             }
             let Some(snapshot)=a.cached_snapshot(&cache)else{continue;};
@@ -78,8 +84,21 @@ impl State {
 
     fn connect_kiro(&mut self,target:Option<&Account>,connected:quota::kiro::Connected)->Result<(),String>{
         let mut next=self.config.clone();let id=quota::kiro::apply_connection(&mut next,target,&connected)?;
+        self.save_connection(next,id,connected.snapshot)
+    }
+    fn connect_workbuddy(&mut self,connected:quota::workbuddy::Connected)->Result<(),String>{
+        if let Some(target)=self.connect_target.as_deref(){
+            if !self.config.accounts.iter().any(|a|a.id==target&&a.provider==Provider::WorkBuddy&&a.slot.as_deref()==Some(&connected.slot)){
+                return Err(crate::tr!("原 WorkBuddy 账号已变化，请重新连接","The original WorkBuddy account changed. Reconnect it.").into());
+            }
+        }
+        let mut next=self.config.clone();
+        let id=next.connect_workbuddy(connected.slot,connected.label);
+        self.save_connection(next,id,connected.snapshot)
+    }
+    fn save_connection(&mut self,next:Config,id:String,snapshot:Snapshot)->Result<(),String>{
         next.save_checked()?;self.config=next;
-        self.stale.remove(&id);self.busy.remove(&id);self.rows.insert(id,Ok(connected.snapshot));self.save_snapshots();self.connect_target=None;Ok(())
+        self.stale.remove(&id);self.busy.remove(&id);self.rows.insert(id,Ok(snapshot));self.save_snapshots();self.connect_target=None;Ok(())
     }
     pub fn receive(&mut self,mut event:quota::Event){
         self.busy.remove(&event.id);
@@ -414,6 +433,13 @@ fn antigravity_status(snapshot:&Snapshot)->&'static str{
 fn connection_group(provider:Provider)->Provider{
     if provider==Provider::ZCode{Provider::Glm}else if provider.relay(){Provider::NewApi}else{provider}
 }
+fn usage_link(provider:Provider)->Option<(&'static str,&'static str)>{
+    match provider {
+        Provider::Gemini=>Some((crate::tr!("查看 Gemini 用量","View Gemini usage"),"https://gemini.google.com/usage")),
+        Provider::Doubao=>Some((crate::tr!("打开豆包额度","Open Doubao quota"),"https://www.doubao.com/member/quota-management")),
+        _=>None,
+    }
+}
 fn connection_name(provider:Provider)->&'static str{
     match connection_group(provider){Provider::Glm=>"GLM / ZCode",Provider::NewApi=>crate::tr!("中转站", "API relay"),other=>other.display_name()}
 }
@@ -447,6 +473,7 @@ impl App {
     }
     pub(crate) fn quota_close_connection(&mut self){
         if let Some(connect)=&mut self.quota.kiro_connecting{connect.cancel();}
+        self.quota.workbuddy_connecting=None;
         self.quota.connect_open=false;self.quota.connect_target=None;
         self.quota.api_connecting=None;self.quota.api_key.clear();
         self.quota.relay_user_token=false;self.quota.relay_user_id.clear();
@@ -486,11 +513,14 @@ impl App {
                 self.quota.note=match result.and_then(|connected|self.quota.connect_kiro(connect.target.as_ref(),connected)){Ok(())=>{self.pending.push(Cmd::QuotaConnected);crate::tr!("Kiro 已连接，用户身份已核验", "Kiro connected and account verified").into()},Err(error)=>error};
             }
         }
-        if let Some(result)=self.quota.workbuddy_connecting.as_ref().and_then(|c|c.poll()){
+        if !self.settings_open || !self.quota.connect_open {
             self.quota.workbuddy_connecting=None;
-            match result{Ok(connected)=>{
-                let id=self.quota.config.connect_workbuddy(connected.slot,connected.label);self.quota.stale.remove(&id);self.quota.rows.insert(id,Ok(connected.snapshot));self.quota.save_snapshots();self.quota.connect_target=None;self.quota.config.save();self.quota.note=crate::tr!("WorkBuddy 已连接", "WorkBuddy connected").into();self.pending.push(Cmd::QuotaConnected);
-            },Err(error)=>self.quota.note=error}
+        }else if let Some(result)=self.quota.workbuddy_connecting.as_ref().and_then(|c|c.poll()){
+            self.quota.workbuddy_connecting=None;
+            self.quota.note=match result.and_then(|connected|self.quota.connect_workbuddy(connected)){
+                Ok(())=>{self.pending.push(Cmd::QuotaConnected);crate::tr!("WorkBuddy 已连接", "WorkBuddy connected").into()},
+                Err(error)=>error,
+            };
         }
 
         if let Some(result)=self.quota.deepseek_connecting.as_ref().and_then(|connect|connect.poll()){
@@ -529,10 +559,6 @@ impl App {
             self.quota.login=None;
             match result{Ok(connected)=>{self.quota.config.connect_grok(connected.slot,connected.label);self.quota.config.save();self.quota.note=crate::tr!("Grok Bot 已连接", "Grok Bot connected").into();self.pending.push(Cmd::QuotaConnected);},Err(error)=>self.quota.note=error}
         }
-    }
-    fn quota_login(&mut self,alias:String){
-        if self.quota.login.is_some(){return;}
-        match quota::grok::Login::start(alias){Ok((login,url))=>{self.quota.login=Some(login);self.quota.note=crate::tr!("请在浏览器中完成登录，账号会自动添加", "Finish signing in through your browser to add the account.").into();self.pending.push(Cmd::OpenUrl(url));},Err(error)=>self.quota.note=error}
     }
     fn quota_start_kiro(&mut self,path:std::path::PathBuf){
         if self.quota.kiro_connecting.is_some(){return;}
@@ -862,6 +888,7 @@ impl App {
         if self.quota.kiro_connecting.is_some()||self.quota.api_connecting.is_some()||self.quota.workbuddy_connecting.is_some()||self.quota.deepseek_connecting.is_some()||self.quota.gemini_connecting.is_some()||self.quota.doubao_connecting.is_some()||self.quota.login.is_some(){self.quota.connect_open=true;return;}
         self.quota.note.clear();self.quota.api_key.clear();self.quota.deepseek_key.clear();self.quota.gemini_cookie.clear();self.quota.doubao_cookie.clear();self.quota.source.clear();self.quota.alias.clear();
         self.quota.gemini_email.clear();
+        if id.is_none()&&!self.quota.provider.can_connect(){self.quota.provider=Provider::Codex;}
         self.quota.relay_manual=id.is_some();
         self.quota.relay_user_token=false;self.quota.relay_user_id.clear();
         self.quota.relay_script.clear();self.quota.relay_access_token.clear();
@@ -928,7 +955,7 @@ impl App {
                             if ui.button(if open{crate::tr!("收起", "Collapse")}else{crate::tr!("详情", "Details")}).clicked(){open=!open;}
                             if a.pinned{ui.label(egui::RichText::new(crate::tr!("常驻", "Pinned")).size(11.0).color(ui.visuals().weak_text_color()));}
                             let warn=crate::settings_theme::color(ui.ctx(),Color32::from_rgb(231,175,108),Color32::from_rgb(151,94,28));
-                            if a.provider==Provider::ZCode{ui.label(egui::RichText::new(crate::tr!("需要重新连接", "Reconnect required")).size(11.5).color(warn));}
+                            if !a.provider.can_connect(){ui.label(egui::RichText::new(crate::tr!("暂不支持连接", "Connection unavailable")).size(11.5).color(warn));}
                             else if !a.enabled{ui.label(egui::RichText::new(crate::tr!("已暂停", "Paused")).size(11.5).color(ui.visuals().weak_text_color()));}
                             else if error.is_some(){ui.label(egui::RichText::new(crate::tr!("需要处理", "Needs attention")).size(11.5).color(warn));}
                             else if let Some(s)=snapshot{ui.label(egui::RichText::new(quota_summary(s)).size(11.5));}
@@ -974,19 +1001,18 @@ impl App {
                             });}});
                         }
                     }
-                    if a.provider==Provider::ZCode{ui.add(egui::Label::new(quota::ZCODE_RECONNECT).wrap());}
+                    if !a.provider.can_connect(){ui.label(crate::tr!("Mac 版暂不支持连接此服务，已保留原有记录。","This service is unavailable on macOS. Your saved records are preserved."));}
                     else if !a.enabled{ui.label(egui::RichText::new(crate::tr!("已暂停监控", "Monitoring paused")).size(11.0).color(ui.visuals().weak_text_color()));}
                     else if let Some(error)=error{ui.add(egui::Label::new(egui::RichText::new(error).size(11.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_rgb(231,175,108),Color32::from_rgb(151,94,28)))).wrap());}
                     else if snapshot.is_none(){ui.label(egui::RichText::new(if self.quota.busy.contains(&a.id){crate::tr!("正在查询额度…", "Checking quota…")}else{crate::tr!("等待更新", "Waiting to update")}).size(11.0).color(ui.visuals().weak_text_color()));}
                     ui.horizontal_wrapped(|ui|{
                         ui.checkbox(&mut a.enabled,crate::tr!("监控", "Monitor"));ui.checkbox(&mut a.pinned,crate::tr!("常驻岛上", "Pin on island"));
-                        if a.provider!=Provider::ZCode&&ui.add_enabled(!self.quota.busy.contains(&a.id),egui::Button::new(if error.is_some(){crate::tr!("重试", "Retry")}else{crate::tr!("刷新", "Refresh")})).clicked(){self.pending.push(Cmd::QuotaRefresh);}
-                        if ui.button(crate::tr!("重新连接", "Reconnect")).clicked(){connect=Some(a.id.clone());}
+                        if a.can_refresh()&&ui.add_enabled(!self.quota.busy.contains(&a.id),egui::Button::new(if error.is_some(){crate::tr!("重试", "Retry")}else{crate::tr!("刷新", "Refresh")})).clicked(){self.pending.push(Cmd::QuotaRefresh);}
+                        if a.provider.can_connect()&&ui.button(crate::tr!("重新连接", "Reconnect")).clicked(){connect=Some(a.id.clone());}
+                        if let Some((label,url))=usage_link(a.provider){if ui.button(label).clicked(){self.pending.push(Cmd::OpenUrl(url.into()));}}
                         if a.provider==Provider::Antigravity{
                             if let Some(url)=snapshot.and_then(|s|s.antigravity.as_ref()).and_then(|d|d.mode).and_then(|m|m.url()){
                                 if ui.button(crate::tr!("查看官方用量", "Official usage")).clicked(){self.pending.push(Cmd::OpenUrl(url.into()));}
-                            }else if error.is_some_and(|message|matches!(message.as_str(),quota::antigravity::CLI_MISSING|quota::antigravity::CLI_OLD|quota::antigravity::CLI_UNTRUSTED)){
-                                if ui.button(crate::tr!("安装或更新 CLI", "Install or update CLI")).clicked(){self.pending.push(Cmd::OpenUrl(quota::antigravity::INSTALL_URL.into()));}
                             }
                         }
                         if let Some(s)=snapshot{let time=chrono::DateTime::from_timestamp(s.at,0).map(|at|at.with_timezone(&chrono::Local).format(if a.provider==Provider::Claude{crate::tr!("%m-%d %H:%M 本地记录", "Local record %m-%d %H:%M")}else{crate::tr!("%H:%M 更新", "Updated %H:%M")}).to_string()).unwrap_or_default();ui.label(egui::RichText::new(time).size(10.0).color(ui.visuals().weak_text_color()));}
@@ -1033,7 +1059,7 @@ impl App {
             let mut group=connection_group(self.quota.provider);
             ui.add_enabled_ui(self.quota.connect_target.is_none()&&self.quota.api_connecting.is_none()&&self.quota.kiro_connecting.is_none()&&self.quota.workbuddy_connecting.is_none()&&self.quota.deepseek_connecting.is_none()&&self.quota.gemini_connecting.is_none()&&self.quota.doubao_connecting.is_none()&&self.quota.login.is_none(),|ui|{
                 settings_control_row(ui,crate::tr!("服务", "Service"),56.0,|ui|{egui::ComboBox::from_id_salt("quota-provider").selected_text(connection_name(group)).show_ui(ui,|ui|{
-                    for p in Provider::ALL.into_iter().filter(|p|connection_group(*p)==*p){ui.selectable_value(&mut group,p,connection_name(p));}
+                    for p in Provider::CONNECTABLE{ui.selectable_value(&mut group,p,connection_name(p));}
                 }).response});
             });
             if group!=connection_group(previous_provider){self.quota.provider=group;}
@@ -1105,87 +1131,18 @@ impl App {
                 });
                 if self.quota.api_connecting.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(crate::tr!("正在验证额度…", "Verifying quota…"));if ui.button(crate::tr!("取消", "Cancel")).clicked(){self.quota.api_connecting=None;self.quota.note=crate::tr!("已取消，未保存密钥", "Canceled. The key was discarded.").into();}});ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
             }else if self.quota.provider==Provider::WorkBuddy{
-                ui.label(crate::tr!("连接官网个人账号，查看剩余积分。", "Connect your account to see remaining credits."));
+                ui.label(crate::tr!("读取本机 WorkBuddy 个人账号，查看剩余积分。", "Read remaining credits from the local WorkBuddy app."));
                 ui.horizontal(|ui|{
                     if ui.button(crate::tr!("打开官网用量页", "Open official usage page")).clicked(){self.pending.push(Cmd::OpenUrl("https://www.codebuddy.cn/profile/usage".into()));}
-                    if ui.add_enabled(self.quota.workbuddy_connecting.is_none(),egui::Button::new(crate::tr!("登录并连接", "Sign in and connect"))).clicked(){
+                    if ui.add_enabled(self.quota.workbuddy_connecting.is_none(),egui::Button::new(crate::tr!("连接本机 WorkBuddy", "Connect local WorkBuddy"))).clicked(){
                         let expected=self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).and_then(|a|a.slot.clone());self.quota.note.clear();self.quota.workbuddy_connecting=Some(quota::workbuddy::Connect::start(self.quota.alias.clone(),expected));
                     }
                 });
-                ui.label(egui::RichText::new(crate::tr!("自动识别本机登录；需要授权时打开默认浏览器。登录状态加密保存在本机。", "Detects an existing local sign-in and opens the default browser when authorization is needed. The session is encrypted locally.")).size(12.0).color(ui.visuals().weak_text_color()));
-                if self.quota.workbuddy_connecting.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(crate::tr!("请在默认浏览器完成官网登录…", "Finish signing in through your default browser…"));if ui.button(crate::tr!("取消", "Cancel")).clicked(){self.quota.workbuddy_connecting=None;self.quota.note=crate::tr!("已取消 WorkBuddy 连接", "WorkBuddy connection canceled").into();}});ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
-            }else if self.quota.provider==Provider::DeepSeek{
-                ui.label(crate::tr!("查询 API 账户余额，密钥仅保存在本机。", "See your API account balance. The key is stored on this device."));
-                ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.deepseek_key).password(true).hint_text(crate::tr!("粘贴 API Key", "Paste API key")));
-                if ui.add_enabled(self.quota.deepseek_connecting.is_none()&&!self.quota.deepseek_key.trim().is_empty(),egui::Button::new(crate::tr!("验证并连接", "Verify and connect"))).clicked(){self.quota.note.clear();self.quota.deepseek_connecting=Some(quota::deepseek::Connect::start(self.quota.alias.clone(),std::mem::take(&mut self.quota.deepseek_key)));}
-                if self.quota.deepseek_connecting.is_some(){ui.spinner();ui.label(crate::tr!("正在连接 DeepSeek…", "Connecting to DeepSeek…"));ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
-            }else if self.quota.provider==Provider::Gemini{
-                ui.label(egui::RichText::new(crate::tr!("读取 Gemini 网页的 5 小时与每周额度。", "Read Gemini web quotas for the 5-hour and weekly periods.")).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75))));
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button(crate::tr!("打开默认浏览器登录", "Sign in using default browser")).clicked(){self.pending.push(Cmd::OpenUrl("https://gemini.google.com/usage".into()));}
-                    if ui.add_enabled(self.quota.gemini_connecting.is_none(),egui::Button::new(crate::tr!("连接已登录的 Chrome", "Connect to Chrome session"))).clicked(){self.quota.note.clear();self.quota.gemini_connecting=Some(quota::gemini::Connect::start(self.quota.alias.clone(),self.quota.gemini_email.clone(),None,self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).and_then(|a|a.slot.clone())));}
-                });
-                ui.label(egui::RichText::new(crate::tr!("使用已登录的 Chrome 144+，允许连接后验证额度，无需扩展。", "Sign in using Chrome 144+ and grant access to verify quota.")).size(12.0).color(ui.visuals().weak_text_color()));
-                ui.horizontal_wrapped(|ui|{ui.label(crate::tr!("首次在 Chrome 开启原生连接：", "Set up the Chrome connection:"));ui.code("chrome://inspect/#remote-debugging");if ui.small_button(crate::tr!("复制地址", "Copy address")).clicked(){ui.ctx().copy_text("chrome://inspect/#remote-debugging".into());}});
-                ui.add(egui::Label::new(egui::RichText::new(crate::tr!("Chrome 会请求浏览器会话访问权限。岛仔仅在连接时读取 Gemini 登录，完成后断开，后续使用本机加密会话刷新。", "Chrome requests permission to read its session. Daozai reads the Gemini sign-in during setup, then disconnects and refreshes from the locally encrypted session.")).size(11.0).color(ui.visuals().weak_text_color())).wrap());
-                settings_control_row(ui,crate::tr!("Google 邮箱", "Google email"),80.0,|ui|{ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.gemini_email).vertical_align(egui::Align::Center).hint_text(crate::tr!("可选：指定要连接的 Google 邮箱", "Optional: Google email to connect")))});
-                ui.collapsing(crate::tr!("高级：手动 Cookie 连接", "Advanced: connect using cookies"),|ui|{
-                    ui.label(crate::tr!("在已登录的 Gemini 用量页按 F12，打开「网络」并刷新。选择 gemini.google.com 的用量页文档请求，复制请求头中的 Cookie。", "On the signed-in Gemini usage page, press F12, open Network, and reload. Select the usage page document on gemini.google.com and copy its Cookie request header."));
-                    ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.gemini_cookie).vertical_align(egui::Align::Center).password(true).hint_text(crate::tr!("粘贴 Cookie 请求头", "Paste Cookie request header")));
-                    if ui.add_enabled(self.quota.gemini_connecting.is_none() && !self.quota.gemini_cookie.trim().is_empty()&&!self.quota.gemini_email.trim().is_empty(),egui::Button::new(crate::tr!("验证并连接", "Verify and connect"))).clicked(){self.quota.note.clear();self.quota.gemini_connecting=Some(quota::gemini::Connect::start(self.quota.alias.clone(),self.quota.gemini_email.clone(),Some(std::mem::take(&mut self.quota.gemini_cookie)),self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).and_then(|a|a.slot.clone())));}
-                });
-                if self.quota.gemini_connecting.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(crate::tr!("正在连接并验证 Gemini 额度…", "Connecting to Gemini and verifying quota…"));if ui.button(crate::tr!("取消", "Cancel")).clicked(){self.quota.gemini_connecting=None;self.quota.note=crate::tr!("已取消 Gemini 连接", "Gemini connection canceled").into();}});ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
-            }else if self.quota.provider==Provider::Doubao{
-                ui.label(crate::tr!("查询豆包网页会员的 5 小时、每周及活动额度。", "Read 5-hour, weekly, and event quotas for Doubao web members."));
-                let expected=self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|account|&account.id==id)).and_then(|account|account.slot.clone());
-                ui.horizontal(|ui|{
-                    if ui.add_enabled(self.quota.doubao_connecting.is_none(),egui::Button::new(crate::tr!("浏览器登录", "Sign in with browser"))).clicked(){
-                        self.quota.note.clear();self.quota.doubao_connecting=Some(quota::doubao::Connect::start(self.quota.alias.clone(),quota::doubao::LoginSource::Browser,expected.clone()));
-                    }
-                    if ui.add_enabled(self.quota.doubao_connecting.is_none(),egui::Button::new(crate::tr!("从本机导入", "Import local session"))).clicked(){
-                        self.quota.note.clear();self.quota.doubao_connecting=Some(quota::doubao::Connect::start(self.quota.alias.clone(),quota::doubao::LoginSource::Local,expected.clone()));
-                    }
-                    if ui.button(crate::tr!("打开豆包额度", "Open Doubao quota")).clicked(){self.pending.push(Cmd::OpenUrl("https://www.doubao.com/member/quota-management".into()));}
-                });
-                ui.add(egui::Label::new(crate::tr!("无需浏览器扩展，在独立窗口完成豆包官网登录。也可导入本机豆包客户端当前账号；登录状态加密保存在本机。", "Sign in to Doubao in a separate window or import the account from its local app. The session is encrypted locally.")).wrap());
-                ui.collapsing(crate::tr!("使用 Cookie 连接", "Connect using cookies"),|ui|{
-                    ui.label(crate::tr!("在豆包网页按 F12，打开网络，复制额度请求的完整 Cookie 请求头。", "On Doubao, open DevTools with F12. In Network, copy the full Cookie header from the quota request."));
-                    ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.doubao_cookie).password(true).hint_text(crate::tr!("粘贴 Cookie 请求头", "Paste Cookie request header")));
-                    if ui.add_enabled(self.quota.doubao_connecting.is_none()&&!self.quota.doubao_cookie.trim().is_empty(),egui::Button::new(crate::tr!("验证并连接", "Verify and connect"))).clicked(){
-                        self.quota.note.clear();self.quota.doubao_connecting=Some(quota::doubao::Connect::start(self.quota.alias.clone(),quota::doubao::LoginSource::Cookie(std::mem::take(&mut self.quota.doubao_cookie)),expected.clone()));
-                    }
-                });
-                if self.quota.doubao_connecting.is_some(){
-                    ui.horizontal(|ui|{ui.spinner();ui.label(crate::tr!("正在连接豆包…", "Connecting to Doubao…"));if ui.button(crate::tr!("取消", "Cancel")).clicked(){self.quota.doubao_connecting=None;self.quota.doubao_cookie.clear();self.quota.note=crate::tr!("已取消，未保存豆包登录", "Canceled. The Doubao session was discarded.").into();}});
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                }
-            }else if self.quota.provider==Provider::GrokBot{
-                ui.horizontal(|ui|{
-                    if ui.add_enabled(self.quota.login.is_none(),egui::Button::new(crate::tr!("浏览器登录", "Sign in with browser"))).clicked(){self.quota_login(self.quota.alias.clone());}
-                    if ui.button(crate::tr!("从本机导入", "Import local session")).clicked(){self.quota.note=match quota::grok::native_path(){Some(path)=>match self.quota.config.import_grok(&path,&self.quota.alias){Ok(n)=>crate::tr!("新增 {n} 个 Grok Bot 账号", "Added {n} Grok Bot accounts";),Err(e)=>e},None=>crate::tr!("请先安装 Grok Bot 并登录，或使用浏览器连接", "Install Grok Bot and sign in, or connect through your browser").into()};}
-                });
-                ui.collapsing(crate::tr!("导入其他登录文件", "Import another login file"),|ui|{self.quota_file_form(ui);});
-                ui.label(egui::RichText::new(crate::tr!("使用 Grok Bot 对应的账号登录。已有 Grok Build（原 Cursor）账号可继续使用，浏览器授权支持自动续期。", "Sign in with the account you use for Grok Bot. You can use your existing Grok Build (formerly Cursor) account. Browser authorization can renew automatically.")).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75))));
-            }else if self.quota.provider==Provider::Antigravity{
-                ui.add(egui::Label::new(crate::tr!("读取当前 Antigravity CLI 登录账号的额度。请先在官方 CLI 中登录。", "Sign in through the official Antigravity CLI to read the current account's quota.")).wrap());
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button(crate::tr!("连接本机 CLI", "Connect to local CLI")).clicked(){
-                        let reconnect=self.quota.connect_target.is_some();
-                        let previous=self.quota.config.clone();
-                        let result=self.quota.config.connect_antigravity(&self.quota.alias)
-                            .and_then(|id|self.quota.config.save_checked().map(|_|id));
-                        match result{
-                            Ok(id)=>{
-                                self.quota.rows.remove(&id);self.quota.stale.remove(&id);self.quota.busy.remove(&id);
-                                self.quota.save_snapshots();
-                                self.quota.note=if reconnect{crate::tr!("已重新连接 Antigravity", "Antigravity reconnected")}else{crate::tr!("已添加 Antigravity 额度来源", "Antigravity quota source added")}.into();
-                                self.pending.push(Cmd::QuotaConnected);open=false;
-                            }
-                            Err(error)=>{self.quota.config=previous;self.quota.note=error;}
-                        }
-                    }
-                    if ui.button(crate::tr!("安装或更新 CLI", "Install or update CLI")).clicked(){self.pending.push(Cmd::OpenUrl(quota::antigravity::INSTALL_URL.into()));}
-                });
+                ui.label(egui::RichText::new(crate::tr!("请先登录 WorkBuddy 客户端。岛仔只保存账号标识，不复制登录凭据。", "Sign in to WorkBuddy first. Daozai saves only the account identifier, without copying credentials.")).size(12.0).color(ui.visuals().weak_text_color()));
+                if self.quota.workbuddy_connecting.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(crate::tr!("正在读取 WorkBuddy 积分…", "Reading WorkBuddy credits…"));if ui.button(crate::tr!("取消", "Cancel")).clicked(){self.quota.workbuddy_connecting=None;self.quota.note=crate::tr!("已取消 WorkBuddy 连接", "WorkBuddy connection canceled").into();}});ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
+            }else if !self.quota.provider.can_connect(){
+                ui.label(crate::tr!("Mac 版暂不支持连接此服务。","This service is unavailable on macOS."));
+                if let Some((label,url))=usage_link(self.quota.provider){if ui.button(label).clicked(){self.pending.push(Cmd::OpenUrl(url.into()));}}
             }else if self.quota.provider==Provider::Kiro{
                 if ui.add_enabled(self.quota.kiro_connecting.is_none(),egui::Button::new(crate::tr!("连接本机 Kiro", "Connect to local Kiro"))).clicked(){match quota::kiro::path(){Some(path)=>self.quota_start_kiro(path),None=>self.quota.note=crate::tr!("未找到 Kiro 登录目录", "Kiro login folder not found").into()}}
                 ui.collapsing(crate::tr!("导入其他登录文件", "Import another login file"),|ui|{self.quota_file_form(ui);});

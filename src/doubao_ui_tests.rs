@@ -53,11 +53,12 @@ fn doubao_closing_either_window_cancels_validation_and_clears_the_cookie() {
 }
 
 #[test]
-fn doubao_connection_offers_official_login_without_an_extension() {
+fn doubao_connection_offers_usage_page_without_unsupported_login() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|error|error.into_inner());let mut h=H::new();
     h.app.open_settings();h.app.quota.provider=crate::quota::Provider::Doubao;h.app.quota.connect_open=true;
     for _ in 0..5 { settings_frame(&mut h,vec![]); }
-    for label in ["添加账号","浏览器登录","从本机导入","使用 Cookie 连接"] { assert!(has_text(&h,label),"连接窗口缺少 {label}"); }
+    for label in ["添加账号","打开豆包额度"] { assert!(has_text(&h,label),"连接窗口缺少 {label}"); }
+    for label in ["浏览器登录","从本机导入","使用 Cookie 连接"] { assert!(!has_text(&h,label),"Mac 上不应显示 {label}"); }
     assert!(!has_text(&h,"Kimi"),"豆包登录不能依赖浏览器扩展");
     assert!(!has_text(&h,"登录 JSON"),"豆包不应走登录文件导入");
 }

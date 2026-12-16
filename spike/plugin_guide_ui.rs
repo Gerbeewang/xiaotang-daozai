@@ -27,7 +27,7 @@ struct GuideState {
 }
 
 const IDEA_EXAMPLE: &str = "在待办里显示离下次还信用卡还有几天";
-const EXISTING_EXAMPLE: &str = "我写的番茄钟统计脚本，代码在 D:\\我的工具\\pomodoro";
+const EXISTING_EXAMPLE: &str = "我写的番茄钟统计脚本，代码在 ~/我的工具/pomodoro";
 
 pub(super) fn open_guide(ui: &egui::Ui) {
     let now = ui.input(|input| input.time);
@@ -47,9 +47,9 @@ pub(super) fn prompt(have: bool, idea: &str, template: Option<&Path>, exe: Optio
         idea.trim()
     };
     let mut text = if have {
-        "帮我把已有的功能改造成岛仔（Windows 灵动岛工具）插件：".to_owned()
+        "帮我把已有的功能改造成岛仔（macOS 桌面信息岛）插件：".to_owned()
     } else {
-        "帮我做一个岛仔（Windows 灵动岛工具）插件：".to_owned()
+        "帮我做一个岛仔（macOS 桌面信息岛）插件：".to_owned()
     };
     let start = text.len();
     text.push_str(idea);
@@ -72,7 +72,7 @@ pub(super) fn prompt(have: bool, idea: &str, template: Option<&Path>, exe: Optio
     text.push_str("- 只改模板里的 main.js、plugin.json 和 cover.png，用 JavaScript\n");
     text.push_str("- refresh 每次从头运行，需要记住的内容放进返回的 storage\n");
     text.push_str("- 让用户填的名字、日期写成 plugin.json 里的设置项\n");
-    let exe = exe.map_or_else(|| "daozai.exe".to_owned(), |exe| exe.display().to_string());
+    let exe = exe.map_or_else(|| "daozai".to_owned(), |exe| exe.display().to_string());
     text.push_str(&format!(
         "- 改完运行 \"{exe}\" --plugin-test plugin.json，直到校验通过\n"
     ));
@@ -243,20 +243,12 @@ fn sdk_capabilities(ui: &mut egui::Ui) {
             ("页面交互", "支持按钮、单行或多行输入、可点列表和画布交互，可打开 HTTPS 链接或复制文字。"),
             ("实时组件", "岛仔计算时钟、倒计时和跳动数字，可将敏感值默认打码。"),
             ("专注事件", "可订阅专注计时结束事件，由岛仔调用插件脚本。"),
-            #[cfg(windows)]
-            ("一次性提醒", "可发出提醒，由岛仔按用户的通知和正文设置显示。"),
-            #[cfg(windows)]
-            ("授权取数", "只读用户选定的文件、本机 HTTP 或白名单内的 HTTPS。HTTPS 最多 3 个 GET 来源，可调刷新间隔，密钥由 Windows 托管。"),
             ("AI 额度", "为现有 AI 额度面板添加自定义数据来源。"),
         ]),
         ("资源与接入", &[
             ("外观资源", "可提供皮肤、功能图标、吉祥物表情和画布字体。"),
             ("快捷导航", "为已启用的功能页提供底部快捷入口，可配置选中颜色。"),
             ("无线接收器", "可为兼容的 USB 无线接收器提供识别配置和电量读取规则。"),
-            #[cfg(all(windows, feature = "sdk-material"))]
-            ("GPU 材质", "可安装自定义材质，需开启 DX12 兼容渲染。"),
-            #[cfg(windows)]
-            ("本机接入", "独立接入端可发通知、更新状态卡，并接收用户点击发出的操作。"),
         ]),
         ("开发调试", &[
             ("本地工具", "可从模板创建、安装、监听文件变化和查看脚本日志，并用模拟数据校验及本地打包。"),
@@ -575,12 +567,12 @@ mod tests {
         let (text, range) = prompt(
             false,
             "  显示离周末还有几天 ",
-            Some(Path::new(r"D:\插件\weekend")),
-            Some(Path::new(r"C:\Daozai\daozai.exe")),
+            Some(Path::new(r"/tmp/插件/weekend")),
+            Some(Path::new(r"/Applications/岛仔.app/Contents/MacOS/daozai")),
         );
         assert_eq!(&text[range], "显示离周末还有几天");
-        assert!(text.contains(r"插件模板在 D:\插件\weekend"));
-        assert!(text.contains(r#""C:\Daozai\daozai.exe" --plugin-test plugin.json"#));
+        assert!(text.contains(r"插件模板在 /tmp/插件/weekend"));
+        assert!(text.contains(r#""/Applications/岛仔.app/Contents/MacOS/daozai" --plugin-test plugin.json"#));
         let (text, range) = prompt(true, "", None, None);
         assert_eq!(&text[range], EXISTING_EXAMPLE);
         assert!(text.contains("不支持的部分先告诉我"));

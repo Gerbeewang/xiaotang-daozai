@@ -209,13 +209,7 @@ pub(crate) struct ProcessPresentation {
 
 impl Process {
     pub(crate) fn display_name(&self) -> &str {
-        self.system_title.or(self.presentation.description.as_deref()).unwrap_or_else(|| {
-            let name = self.executable_name();
-            match name.len().checked_sub(4) {
-                Some(end) if name.get(end..).is_some_and(|ext| ext.eq_ignore_ascii_case(".exe")) => &name[..end],
-                _ => name,
-            }
-        })
+        self.system_title.or(self.presentation.description.as_deref()).unwrap_or_else(|| self.executable_name())
     }
 
     pub(crate) fn executable_name(&self) -> &str {
@@ -225,7 +219,7 @@ impl Process {
 #[cfg(test)]
 #[test]
 fn performance_program_name_preserves_sampled_filename_without_metadata() {
-    for (image, title) in [("Mixed.CaSe.EXE", "Mixed.CaSe"), ("System", "System"), ("Memory Compression", "Memory Compression"), ("工具", "工具")] {
+    for (image, title) in [("Mixed.CaSe", "Mixed.CaSe"), ("System", "System"), ("Memory Compression", "Memory Compression"), ("工具", "工具")] {
         let program = Process { name: image.into(), ..Default::default() };
         assert_eq!(program.display_name(), title);
         assert_eq!(program.executable_name(), image);

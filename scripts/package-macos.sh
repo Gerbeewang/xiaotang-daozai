@@ -84,6 +84,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <!-- 读取 Music / Spotify 的播放信息需要自动化权限。 -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>岛仔需要读取已连接的蓝牙设备，以显示设备名称和电量。</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>岛仔需要读取播放信息，才能在岛上显示歌曲、歌词和播放控制。</string>
     <!-- 访问桌面文件以生成缩略图。 -->

@@ -13,6 +13,6 @@ jobs:
       - name: 安装 Rust stable
         run: rustup toolchain install stable --profile minimal
       - name: 测试 macOS 应用
-        run: cargo +stable test --locked --lib --bin daozai -- --test-threads=4
+        run: cargo +stable test --locked --lib --bin daozai --tests -- --test-threads=4
       - name: 验证打包脚本
         run: bash -n scripts/package-macos.sh

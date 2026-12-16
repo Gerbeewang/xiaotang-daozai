@@ -26,12 +26,7 @@ pub static POLLER:Lane=Lane::new("daozai-media",1);
 pub static ARTWORK:Lane=Lane::new("daozai-artwork",2);
 pub static COVER:Lane=Lane::new("daozai-cover",2);
 pub static LYRICS:Lane=Lane::new("daozai-lyrics",1);
-pub static NATIVE_LYRICS:Lane=Lane::new("daozai-native-lyrics",2);
 pub static CONTROL:Lane=Lane::new("daozai-control",1);
-/// 音量混合器读写；驱动卡住时最多占住这一个线程。
-pub static VOLUME:Lane=Lane::new("daozai-volume",1);
-pub static ASYNC:Lane=Lane::new("winrt-request",4);
-pub static ASYNC_ARTWORK:Lane=Lane::new("winrt-artwork",2);
 static MONITOR:Lane=Lane::new("daozai-diagnostics",1);
 pub static TIMEOUTS:AtomicUsize=AtomicUsize::new(0);
 pub static REJECTED_DATA:AtomicUsize=AtomicUsize::new(0);
@@ -39,26 +34,10 @@ pub static CONTROL_DROPPED:AtomicUsize=AtomicUsize::new(0);
 pub static TEXTURES:AtomicUsize=AtomicUsize::new(0);
 pub static TEXTURE_BYTES:AtomicUsize=AtomicUsize::new(0);
 pub static GALLEYS:AtomicUsize=AtomicUsize::new(0);
-/// 兼容渲染时 wgpu 显存分配器的报告：已用字节、预留字节、分配数、内存块数。全为 0 表示没有报告。
-/// 进程内存上涨而这几项不变时，说明增长不在 wgpu 自己的分配里，而在图形驱动或系统组件里。
-pub static GPU_ALLOCATOR:[AtomicUsize;4]=[const{AtomicUsize::new(0)};4];
-/// DXGI 按进程统计的显存与共享内存占用（字节），含驱动内部分配。
-pub static GPU_SEGMENTS:[AtomicUsize;2]=[const{AtomicUsize::new(0)};2];
 /// 主界面画了多少帧（每次采样后清零）：闲置时本应很低，持续接近 60 帧/秒说明有东西在空转重绘。
 pub static FRAMES:AtomicUsize=AtomicUsize::new(0);
 /// 本帧插件定时、结果回收和提醒的耗时（微秒），慢帧记录分段用。
 pub static PLUGIN_FRAME_US:AtomicUsize=AtomicUsize::new(0);
-
-struct Pending { _lease:Lease, ready:Box<dyn Fn()->bool+Send>, after:Instant }
-pub struct PendingRequests(Mutex<Vec<Pending>>);
-impl PendingRequests {
-    pub const fn new()->Self{Self(Mutex::new(Vec::new()))}
-    pub fn retain(&self,lease:Lease,ready:impl Fn()->bool+Send+'static,after:Instant){
-        self.0.lock().unwrap_or_else(|e|e.into_inner()).push(Pending{_lease:lease,ready:Box::new(ready),after});
-    }
-    pub fn reap(&self,now:Instant){self.0.lock().unwrap_or_else(|e|e.into_inner()).retain(|pending|now<pending.after || !(pending.ready)());}
-}
-pub static PENDING:PendingRequests=PendingRequests::new();
 
 #[derive(Clone,Copy,Debug,Default)]
 pub struct Snapshot {pub private_bytes:usize,pub working_bytes:usize,pub handles:u32,pub threads:u32}
@@ -82,7 +61,40 @@ impl Guard {
 }
 pub static GUARD:Guard=Guard::new();
 
+#[cfg(target_os = "macos")]
+pub fn snapshot() -> Option<Snapshot> {
+    use std::mem::{size_of, MaybeUninit};
+    let pid = std::process::id() as libc::pid_t;
+    let mut task = MaybeUninit::<libc::proc_taskallinfo>::zeroed();
+    let mut usage = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    let len = size_of::<libc::proc_taskallinfo>() as libc::c_int;
+    // SAFETY: 只读本进程。缓冲区类型和大小对应各自的系统 API，成功后才取值。
+    unsafe {
+        if libc::proc_pidinfo(pid, libc::PROC_PIDTASKALLINFO, 0, task.as_mut_ptr().cast(), len) != len {
+            return None;
+        }
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) != 0 {
+            return None;
+        }
+        let task = task.assume_init();
+        Some(Snapshot {
+            private_bytes: usage.assume_init().ri_phys_footprint as usize,
+            working_bytes: task.ptinfo.pti_resident_size as usize,
+            handles: task.pbsd.pbi_nfiles,
+            threads: task.ptinfo.pti_threadnum.max(0) as u32,
+        })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn snapshot()->Option<Snapshot>{None}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_reads_own_memory_and_threads() {
+    let snapshot = snapshot().unwrap();
+    assert!(snapshot.private_bytes > 0 && snapshot.working_bytes > 0 && snapshot.threads > 0);
+}
 
 const LOG_LIMIT:u64=512*1024;
 fn append(directory:&Path,line:&str)->std::io::Result<()> {append_rotating(directory,"resources",LOG_LIMIT,line)}
@@ -123,15 +135,9 @@ fn record(value:Snapshot)->String {
     if timeout+outdated+lost+oom+other+submitted>0 {
         let _=write!(line," wgpu_skipped={} wgpu_surface_timeout={timeout} wgpu_surface_outdated={outdated} wgpu_surface_lost={lost} wgpu_surface_oom={oom} wgpu_surface_other={other} wgpu_skip_submit={submitted}",timeout+outdated+lost+oom+other);
     }
-    for lane in [&POLLER,&ARTWORK,&COVER,&LYRICS,&NATIVE_LYRICS,&CONTROL,&VOLUME,&ASYNC,&ASYNC_ARTWORK,&MONITOR] {
+    for lane in [&POLLER,&ARTWORK,&COVER,&LYRICS,&CONTROL,&MONITOR] {
         let _=write!(line," {}={}/{}/{}/{}",lane.name,lane.active(),lane.limit,lane.started.load(Ordering::Relaxed),lane.denied.load(Ordering::Relaxed));
     }
-    let [allocated,reserved,allocations,blocks]=GPU_ALLOCATOR.each_ref().map(|value|value.load(Ordering::Relaxed));
-    if reserved>0 {
-        let _=write!(line," gpu_allocated={allocated} gpu_reserved={reserved} gpu_allocations={allocations} gpu_blocks={blocks}");
-    }
-    let [local,shared]=GPU_SEGMENTS.each_ref().map(|value|value.load(Ordering::Relaxed));
-    if local+shared>0 {let _=write!(line," gpu_local={local} gpu_shared={shared}");}
     line.push('\n');line
 }
 
@@ -168,15 +174,6 @@ mod tests {
         for _ in 0..10_000 {assert!(LANE.spawn(||panic!("不得启动额外任务")).is_none());}
         assert_eq!(LANE.active(),2);drop((tx,tx2));a.join().unwrap();b.join().unwrap();
         assert_eq!(LANE.active(),0);LANE.spawn(||{}).unwrap().join().unwrap();
-    }
-    #[test]
-    fn cancellation_does_not_release_a_still_running_request(){
-        static LANE:Lane=Lane::new("async-test",1);
-        let pending=PendingRequests::new();let completed=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag=completed.clone();let now=Instant::now();
-        pending.retain(LANE.acquire().unwrap(),move||flag.load(Ordering::Relaxed),now+Duration::from_secs(30));
-        for second in 0..120 {pending.reap(now+Duration::from_secs(second));assert!(LANE.acquire().is_none());}
-        completed.store(true,Ordering::Relaxed);pending.reap(now+Duration::from_secs(120));assert!(LANE.acquire().is_some());
     }
     #[test]
     fn diagnostic_history_rotates_and_rejects_oversized_records(){

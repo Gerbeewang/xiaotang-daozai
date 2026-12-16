@@ -397,19 +397,16 @@ pub fn fullscreen_on(island: Bounds) -> Option<Fullscreen> {
     found.then_some(Fullscreen { monitor: island, game: false })
 }
 
-/// 已有岛仔实例在运行时把它激活到前台；返回是否找到了正在运行的实例。
-pub fn activate_existing() -> bool {
-    use objc2_app_kit::NSRunningApplication;
+/// 仅激活持有相同数据目录的实例，避免把当前进程或隔离的测试实例带到前台。
+pub fn activate_existing(pid: libc::pid_t) -> bool {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    if pid <= 0 || pid == std::process::id() as libc::pid_t { return false; }
     let bundle = NSString::from_str("com.renly.daozai");
-    // SAFETY: 只按包标识查询正在运行的应用。
+    // SAFETY: 主线程按包标识和锁文件记录的 PID 选择目标应用。
     let apps = unsafe { NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle) };
-    let own = std::process::id() as i32;
-    let found = apps.iter().any(|app| unsafe { app.processIdentifier() } != own);
-    if found {
-        // SAFETY: 把已运行的应用激活到前台。
-        unsafe { NSApplication::sharedApplication(mtm()).activate() };
-    }
-    found
+    apps.iter().any(|app| unsafe {
+        app.processIdentifier() == pid && app.activateWithOptions(NSApplicationActivationOptions::empty())
+    })
 }
 
 /// 岛体窗口；拖出需要从它的内容视图发起拖拽会话。

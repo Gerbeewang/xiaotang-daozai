@@ -9,7 +9,6 @@
 #[path="../spike/mod.rs"]
 pub mod sdk_spike;
 pub mod display_layout;
-pub mod diagnostics_tool;
 pub mod rtl_text;
 mod mail_privacy;
 pub mod poll_clock;
@@ -74,13 +73,11 @@ pub mod performance;
 mod performance_ui;
 mod resident_settings;
 mod resident_date;
-mod avoidance;
 mod focus_bar;
 pub mod paint;
 pub mod shape;
 mod fluid;
 pub mod smtc;
-pub mod music_volume;
 pub mod theme;
 pub mod settings_theme;
 mod updates;

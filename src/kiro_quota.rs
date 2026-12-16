@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{io::Read, path::{Path, PathBuf}, sync::mpsc};
 
 pub(crate) fn path()->Option<PathBuf>{
-    Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME"))?).join(".aws/sso/cache/kiro-auth-token.json"))
+    Some(super::user_home()?.join(".aws/sso/cache/kiro-auth-token.json"))
 }
 
 struct Login { access_token:String, profile_arn:Option<String>, region:String }
@@ -360,7 +360,7 @@ mod tests{
     #[ignore="按需只读核验本机 Kiro 额度，不保存配置"]
     fn kiro_local_probe(){
         let mut config=super::super::Config::default();
-        let path=path().expect("需要 USERPROFILE");
+        let path=path().expect("需要 HOME");
         assert!(path.is_file(),"未找到 Kiro 登录文件，未完成真机核验");
         add(&mut config,&path,"").unwrap();
         let account=config.accounts.iter().find(|a|a.provider==super::super::Provider::Kiro).unwrap();

@@ -127,13 +127,7 @@ fn now() -> i64 {
 }
 
 fn directory() -> PathBuf {
-    let root = if std::env::var_os("DAOZAI_DATA_DIR").is_some() {
-        crate::model::config_dir()
-    } else {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|local| PathBuf::from(local).join("Daozai"))
-            .unwrap_or_else(crate::model::config_dir)
-    };
+    let root = crate::model::config_dir();
     root.join("codex-task-hooks")
 }
 
@@ -338,65 +332,6 @@ pub fn snapshot() -> Snapshot {
     snapshot_at(&directory(), now())
 }
 
-/// 命令钩子始终中立返回，Codex 自己继续处理原流程。
-#[cfg(windows)]
-pub fn run_hook() {
-    use io::Write;
-    use windows::{
-        core::w,
-        Win32::{
-            Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
-            System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
-        },
-    };
-    if let Some(hook) = read_json(io::stdin().lock(), HOOK_LIMIT) {
-        let at = now();
-        if let Ok(lock) = unsafe { CreateMutexW(None, false, w!("Local\\Daozai.CodexTaskHooks")) } {
-            // 同一会话的多个 Hook 进程共享状态文件，串行更新与清理。
-            if matches!(
-                unsafe { WaitForSingleObject(lock, 400) },
-                WAIT_OBJECT_0 | WAIT_ABANDONED
-            ) {
-                let _ = capture(&directory(), hook, at);
-                let _ = unsafe { ReleaseMutex(lock) };
-            }
-            let _ = unsafe { CloseHandle(lock) };
-        }
-    }
-    let _ = writeln!(io::stdout().lock(), "{{}}");
-}
-
-#[cfg(windows)]
-pub(crate) fn open_thread(thread: &str) -> Result<(), &'static str> {
-    if !valid_thread(thread) {
-        return Err("Codex 会话标识无效");
-    }
-    open_url(&format!("codex://threads/{thread}"))
-}
-
-#[cfg(windows)]
-fn open_url(url: &str) -> Result<(), &'static str> {
-    use windows::{
-        core::{w, PCWSTR},
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    };
-    let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    (result.0 as usize > 32)
-        .then_some(())
-        .ok_or("无法打开 Codex 会话，请确认已安装 Codex 桌面版")
-}
-
-#[cfg(not(windows))]
 fn open_url(_: &str) -> Result<(), &'static str> {
     Err("当前系统不支持打开 Codex 桌面会话")
 }

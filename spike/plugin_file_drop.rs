@@ -10,7 +10,7 @@ use serde_json::json;
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -552,8 +552,8 @@ fn parse_results(raw: &str, paths: &[PathBuf]) -> std::result::Result<Vec<Pendin
 
 impl PendingFile {
     fn save(&self) -> io::Result<()> {
-        // 保存期间禁止重命名或替换已核验的父目录，避免写入另一处。
-        let _parents = guard_parents(&self.source)?;
+        source_read::grant_file(&self.source).map_err(io::Error::other)?;
+        let directory = open_local_parent(&self.source)?;
         let stem = self
             .source
             .file_stem()
@@ -571,7 +571,7 @@ impl PendingFile {
             if path.symlink_metadata().is_ok() {
                 continue;
             }
-            match market::write_new(&path, &self.bytes) {
+            match market::write_new_at(&directory, &path, &self.bytes) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 result => return result,
             }
@@ -583,42 +583,20 @@ impl PendingFile {
     }
 }
 
-fn guard_parents(path: &Path) -> io::Result<Vec<File>> {
-    use windows::{
-        core::PCWSTR,
-        Win32::Storage::FileSystem::{
-            GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        },
-    };
-    source_read::grant_file(path).map_err(io::Error::other)?;
-    let parts: Vec<_> = path.ancestors().collect();
-    let root = parts.last().unwrap().to_string_lossy();
-    let root: Vec<_> = root.encode_utf16().chain([0]).collect();
-    let invalid = || io::Error::other("结果只能保存到原文件所在的本地目录");
-    if !matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, 2 | 3 | 6) {
-        return Err(invalid());
+fn open_local_parent(path: &Path) -> io::Result<File> {
+    let parent = path.parent().ok_or_else(|| io::Error::other("缺少父目录"))?;
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(parent)?;
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(directory.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    parts
-        .iter()
-        .rev()
-        .skip(1)
-        .take(parts.len() - 2)
-        .map(|parent| {
-            let directory = OpenOptions::new()
-                .access_mode(FILE_READ_ATTRIBUTES.0)
-                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(parent)?;
-            let metadata = directory.metadata()?;
-            if !metadata.is_dir()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            {
-                return Err(invalid());
-            }
-            Ok(directory)
-        })
-        .collect()
+    if unsafe { info.assume_init() }.f_flags & libc::MNT_LOCAL as u32 == 0 {
+        return Err(io::Error::other("结果只能保存到原文件所在的本地目录"));
+    }
+    Ok(directory)
 }
 
 #[cfg(test)]
@@ -644,8 +622,8 @@ mod tests {
             assert!(spec(extensions).validate().is_err());
         }
         let paths = [
-            PathBuf::from(r"D:\项目\录音.SRT"),
-            PathBuf::from(r"D:\项目\表格.csv"),
+            PathBuf::from(r"/tmp/项目/录音.SRT"),
+            PathBuf::from(r"/tmp/项目/表格.csv"),
         ];
         let files = parse_results(
             r#"{"files":[{"source":0,"text":"字幕"},{"source":1,"text":"表格","extension":"tsv"}]}"#,
@@ -657,7 +635,7 @@ mod tests {
             r#"{"files":[{"source":2,"text":"超出输入"}]}"#,
             r#"{"files":[{"source":0,"text":"一次"},{"source":0,"text":"重复"}]}"#,
             r#"{"files":[{"source":0,"text":"文件","extension":"../txt"}]}"#,
-            r#"{"files":[{"source":0,"text":"文件","path":"D:\\其他\\a.txt"}]}"#,
+            r#"{"files":[{"source":0,"text":"文件","path":"/tmp/其他/a.txt"}]}"#,
         ] {
             assert!(parse_results(raw, &paths).is_err(), "{raw}");
         }

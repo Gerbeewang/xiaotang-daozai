@@ -2,10 +2,6 @@
 mod engines;
 #[cfg(feature="sdk-js")] pub(crate) mod local;
 #[cfg(feature="sdk-js")] pub mod codex_tasks;
-#[cfg(all(windows, feature="sdk-js"))]
-pub(crate) mod codex_live;
-#[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-pub use local::LocalPlugins;
 mod ui;
 use chrono::{Datelike, Local, NaiveDate};
 use engines::{Bridge, Engine};
@@ -232,10 +228,6 @@ fn execute(args: &[String]) -> Result<()> {
 }
 
 pub fn command() -> Option<std::process::ExitCode> {
-    #[cfg(all(windows, feature = "sdk-js"))]
-    if let Some(code) = local::market::author_command(&env::args_os().collect::<Vec<_>>()) {
-        return Some(code);
-    }
     let args: Vec<_> = env::args().collect();
     if args.get(1).map(String::as_str) != Some("--sdk-spike") {
         return None;

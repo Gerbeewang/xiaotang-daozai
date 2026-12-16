@@ -203,9 +203,7 @@ impl AuthorTools {
                 settings_hint(ui, &manifest.display().to_string());
                 if let Some(directory) = manifest.parent() {
                     if ui.button("打开目录").clicked() {
-                        let mut explorer = std::process::Command::new("explorer.exe");
-                        explorer.arg(directory);
-                        if let Err(error) = crate::child_process::spawn(&mut explorer) {
+                        if let Err(error) = crate::macos::system::open_path(directory) {
                             self.notice = Some(Notice::Error(format!("无法打开目录：{error}")));
                         }
                     }

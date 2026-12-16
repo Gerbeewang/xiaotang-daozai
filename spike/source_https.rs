@@ -1060,7 +1060,7 @@ pub(super) fn secret_key(plugin_id: &str, slot: &str) -> String {
 }
 
 fn keyring_entry(id: &str) -> io::Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, id).map_err(|_| io::Error::other("无法访问 Windows 凭据管理器"))
+    keyring::Entry::new(SERVICE, id).map_err(|_| io::Error::other("无法访问系统凭据存储"))
 }
 
 pub(super) fn load_secret(id: &str) -> io::Result<Option<String>> {

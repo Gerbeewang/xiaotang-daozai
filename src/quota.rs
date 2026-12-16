@@ -27,6 +27,11 @@ pub(crate) mod antigravity;
 #[path="native_auth.rs"]
 mod native_auth;
 
+fn absolute_dir(name:&str)->Option<PathBuf>{
+    std::env::var_os(name).map(PathBuf::from).filter(|dir|dir.is_absolute())
+}
+fn user_home()->Option<PathBuf>{absolute_dir("HOME")}
+
 pub struct Discovery {pub added:usize,pub notes:Vec<String>}
 pub(crate) const ZCODE_RECONNECT:&str="请用 GLM Coding Plan 套餐 Key 重新连接。ZCode 体验额度可在官方客户端查看。";
 impl Discovery {
@@ -39,6 +44,9 @@ impl Discovery {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Provider { #[default] Codex, Claude, Kimi, GrokBot, Gemini, ZCode, WorkBuddy, DeepSeek, OpenCodeGo, MiniMax, Glm, NewApi, OneApi, Sub2Api, Kiro, Doubao, RelayGeneral, RelayCustom, Antigravity }
 impl Provider {
+    // 旧配置保留全部服务，只为 Mac 上可以实际读取的来源提供连接入口。
+    pub(crate) const CONNECTABLE:[Self;5]=[Self::Codex,Self::Claude,Self::Kimi,Self::Kiro,Self::WorkBuddy];
+    pub(crate) fn can_connect(self)->bool{Self::CONNECTABLE.contains(&self)}
     pub const ALL: [Self; 19] = [Self::Codex, Self::Claude, Self::Kimi, Self::GrokBot, Self::Gemini, Self::ZCode, Self::WorkBuddy, Self::DeepSeek, Self::OpenCodeGo, Self::MiniMax, Self::Glm, Self::NewApi, Self::OneApi, Self::Sub2Api, Self::Kiro, Self::Doubao, Self::RelayGeneral, Self::RelayCustom, Self::Antigravity];
     pub fn name(self) -> &'static str { match self {Self::Codex=>"Codex",Self::Claude=>"Claude",Self::Kimi=>"Kimi",Self::GrokBot=>"Grok Bot",Self::Gemini=>"Gemini",Self::ZCode=>"ZCode",Self::WorkBuddy=>"WorkBuddy",Self::DeepSeek=>"DeepSeek",Self::OpenCodeGo=>"OpenCode Go",Self::MiniMax=>"MiniMax",Self::Glm=>"GLM",Self::NewApi=>"New API",Self::OneApi=>"One API",Self::Sub2Api=>"Sub2API",Self::Kiro=>"Kiro",Self::Doubao=>"豆包",Self::RelayGeneral=>"通用余额",Self::RelayCustom=>"自定义查询",Self::Antigravity=>"Antigravity"} }
     pub(crate) fn display_name(self) -> &'static str {
@@ -151,15 +159,10 @@ impl Config {
         crate::model::atomic_write(&dir.join("ai-quota.json"),&raw).map_err(|_|"无法保存额度配置，原账号未变更".into())
     }
     pub fn add(&mut self,provider:Provider,alias:String,source:PathBuf)->Result<(),String>{
-        if provider.api_key(){return Err("请使用 API Key 连接，无需登录 JSON".into());}
         if provider==Provider::ZCode{return Err(ZCODE_RECONNECT.into());}
-        if provider==Provider::Antigravity{return Err("请从当前 Antigravity CLI 登录连接".into());}
+        if !provider.can_connect(){return Err("Mac 版暂不支持连接此服务".into());}
         if provider==Provider::Kiro{return kiro::add(self,&source,&alias);}
-        if provider==Provider::WorkBuddy{return Err("请使用浏览器连接 WorkBuddy".into());}
-        if provider==Provider::DeepSeek{return Err("请使用 API Key 连接 DeepSeek".into());}
-        if provider==Provider::Gemini{return Err("请使用浏览器或 Cookie 连接 Gemini 网页账号".into());}
-        if provider==Provider::Doubao{return Err("请使用浏览器或 Cookie 连接豆包网页账号".into());}
-        if provider==Provider::GrokBot{return self.import_grok(&source,&alias).map(|_|());}
+        if provider==Provider::WorkBuddy{return Err("请连接本机 WorkBuddy 客户端".into());}
         if provider==Provider::Claude{return self.import_claude(&source,&alias).map(|_|());}
         if !source.is_file(){return Err("请选择已有的登录 JSON 文件".into());}
         let auth=credentials(provider,&source)?;
@@ -244,28 +247,31 @@ impl Config {
         Ok(added)
     }
     pub(crate) fn connect_claude_code(&mut self,alias:&str)->Result<usize,String>{
-        let path=claude::code_path();claude::install_code_collector(&path)?;self.import_claude(&path,alias)
+        let path=claude::code_path().ok_or("未找到 Claude Code 目录")?;claude::install_code_collector(&path)?;self.import_claude(&path,alias)
     }
     pub(crate) fn connect_claude_desktop(&mut self,alias:&str)->Result<usize,String>{
-        let library=PathBuf::from(std::env::var_os("HOME").ok_or("无法定位用户目录")?).join("Library");
+        let library=user_home().ok_or("无法定位用户目录")?.join("Library");
         let mut added=0;let mut found=false;let mut error="请先打开 Claude 桌面版并查看用量".to_string();
         for path in claude::paths(&library.join("Application Support"),&library.join("Caches")){match self.import_claude(&path,alias){Ok(n)=>{added+=n;found=true;},Err(e)=>error=e}}
         if found{Ok(added)}else{Err(error)}
     }
     pub fn discover(&mut self)->Discovery {
-        let home=std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let mut candidates=vec![(Provider::Codex,home.join(".codex/auth.json")),(Provider::Claude,claude::code_path()),(Provider::Kimi,home.join(".kimi/credentials/kimi-code.json")),(Provider::Kimi,home.join(".kimi-code/credentials/kimi-code.json")),(Provider::Kiro,home.join(".aws/sso/cache/kiro-auth-token.json"))];
-        if let Some(dir)=std::env::var_os("CODEX_HOME").filter(|s|!s.is_empty()){candidates.push((Provider::Codex,PathBuf::from(dir).join("auth.json")));}
+        let mut candidates=vec![];
+        if let Some(home)=user_home(){
+            candidates.extend([(Provider::Codex,home.join(".codex/auth.json")),(Provider::Kimi,home.join(".kimi/credentials/kimi-code.json")),(Provider::Kimi,home.join(".kimi-code/credentials/kimi-code.json"))]);
+        }
+        if let Some(path)=claude::code_path(){candidates.push((Provider::Claude,path));}
+        if let Some(path)=kiro::path(){candidates.push((Provider::Kiro,path));}
+        if let Some(dir)=absolute_dir("CODEX_HOME"){candidates.push((Provider::Codex,dir.join("auth.json")));}
         candidates.extend(self.accounts.iter().filter(|a|matches!(a.provider,Provider::Codex|Provider::Kimi)||(a.provider==Provider::Claude&&a.slot.is_none())).map(|a|(a.provider,a.source.clone())));
         let before=self.accounts.len();
         let mut notes=self.discover_files(&candidates);
-        if home.is_absolute(){
+        if let Some(home)=user_home(){
             let library=home.join("Library");
             for path in claude::paths(&library.join("Application Support"),&library.join("Caches")){
                 if claude::is_desktop(&path){if let Err(error)=self.import_claude(&path,""){notes.push(error);}}
             }
         }
-        if let Some(path)=grok::native_path(){if let Err(error)=self.import_grok(&path,""){notes.push(error);}}
         notes.sort();notes.dedup();Discovery{added:self.accounts.len()-before,notes}
     }
     fn discover_files(&mut self,candidates:&[(Provider,PathBuf)])->Vec<String>{
@@ -388,7 +394,7 @@ pub(crate) fn display_label(label:&str)->Cow<'_,str>{
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct Snapshot {#[serde(default)]pub kiro:Option<kiro::Details>,pub plan:String,pub windows:Vec<Window>,pub extra:Vec<Window>,pub at:i64,pub wallet:Option<deepseek::Wallet>,pub credits:Option<workbuddy::Credits>,#[serde(default)] pub relay:Option<relay::Quota>,#[serde(default,skip_serializing_if="Option::is_none")] pub antigravity:Option<antigravity::Details>}
 impl Account {
-    pub(crate) fn can_refresh(&self)->bool{self.enabled&&self.provider!=Provider::ZCode}
+    pub(crate) fn can_refresh(&self)->bool{self.enabled&&self.provider.can_connect()}
 
     pub(crate) fn cache_identity_marker(&self)->Value {
         if claude::is_desktop(&self.source){json!(2)}else{json!(true)}
@@ -618,12 +624,12 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
     #[test]
     fn antigravity_reconnect_preserves_preferences_and_refuses_old_cache() {
         let mut config = Config::default();
-        let id = config.bind_antigravity("当前 CLI", "agy.exe".into());
+        let id = config.bind_antigravity("当前 CLI", "agy".into());
         config.accounts[0].pinned = true;
         config.accounts[0].enabled = false;
         config.colors.insert(id.clone(), Accent::Blue);
         config.accounts[0].slot = Some("old-connection".into());
-        assert_eq!(config.bind_antigravity("", "new-path/agy.exe".into()), id);
+        assert_eq!(config.bind_antigravity("", "new-path/agy".into()), id);
         let account = &config.accounts[0];
         assert_eq!(config.accounts.len(), 1);
         assert_eq!(account.alias, "当前 CLI");
@@ -688,6 +694,25 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
         let mut service=Service::start();assert!(service.workers.is_empty(),"未启用额度来源时不应创建后台线程");
         assert!(service.refresh(vec![]));assert!(service.workers.is_empty());
     }
+    #[test]
+    fn unsupported_services_keep_saved_accounts_without_starting_workers() {
+        let mut config=Config::default();
+        for provider in Provider::ALL {
+            let account=Account{id:provider.name().into(),provider,alias:"旧账号".into(),
+                source:"fixture".into(),slot:Some("saved".into()),enabled:true,pinned:true};
+            if matches!(provider,Provider::Codex|Provider::Claude|Provider::Kimi|Provider::Kiro|Provider::WorkBuddy) {
+                assert!(account.can_refresh());
+            } else {
+                assert!(!account.can_refresh());
+                config.accounts.push(account);
+            }
+        }
+        let restored=Config::from_json(&config.json());
+        assert_eq!(restored,config);
+        let mut service=Service::start();
+        assert!(service.refresh_with(restored.accounts,|_,_|panic!("不支持的服务不应查询")));
+        assert!(service.workers.is_empty());
+    }
     #[test] fn api_cache_is_bound_to_endpoint_region_and_credential(){
         let mut account=Account{id:"api-fixture".into(),provider:Provider::MiniMax,alias:"fixture".into(),source:"cn".into(),slot:Some("opaque".into()),enabled:true,pinned:false};
         let cache=json!({"api-fixture":{"provider":"MiniMax","source":"cn","slot":"opaque","snapshot":Snapshot{at:1900000000,..Default::default()}}});
@@ -702,9 +727,9 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
     #[test] fn provider_queues_coalesce_without_cross_provider_waits(){
         let(tx,wake)=mpsc::sync_channel(1);let pending=PendingAccounts::default();
         pending.lock().unwrap().running=true;
-        let(results,rx)=mpsc::channel();let group=service_group(Provider::NewApi);
+        let(results,rx)=mpsc::channel();let group=service_group(Provider::Codex);
         let mut service=Service{workers:HashMap::from([(group,Worker{pending:pending.clone(),wake:tx})]),results,rx};
-        let a=Account{id:"old".into(),provider:Provider::NewApi,alias:String::new(),source:"https://relay.example".into(),slot:Some("fixture".into()),enabled:true,pinned:false};
+        let a=Account{id:"old".into(),provider:Provider::Codex,alias:String::new(),source:"fixture.json".into(),slot:Some("fixture".into()),enabled:true,pinned:false};
         assert!(service.refresh(vec![a.clone()]));let mut newer=a;newer.id="new".into();
         assert!(service.refresh(vec![newer]));
         assert_eq!(pending.lock().unwrap().accounts.as_ref().unwrap()[0].id,"new");
@@ -715,10 +740,10 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
         let account=|id:&str,provider,enabled|Account{id:id.into(),provider,alias:String::new(),source:PathBuf::new(),slot:None,enabled,pinned:false};
         let(started,events)=mpsc::channel();let(release,blocked)=mpsc::channel();let blocked=Arc::new(Mutex::new(blocked));
         let run=move|_:&ureq::Agent,a:&Account|{started.send(a.id.clone()).unwrap();if a.id=="slow"{blocked.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();}Ok(Snapshot::default())};
-        let slow=account("slow",Provider::NewApi,true);let fast=account("fast",Provider::OpenCodeGo,true);
-        let mut service=Service::start();assert!(service.refresh_with(vec![slow.clone(),fast,account("disabled",Provider::Glm,false)],run.clone()));
+        let slow=account("slow",Provider::Codex,true);let fast=account("fast",Provider::Kiro,true);
+        let mut service=Service::start();assert!(service.refresh_with(vec![slow.clone(),fast,account("disabled",Provider::WorkBuddy,false)],run.clone()));
         let mut first=[events.recv_timeout(Duration::from_secs(2)).unwrap(),events.recv_timeout(Duration::from_secs(2)).unwrap()];first.sort();assert_eq!(first,["fast","slow"]);
-        let group=service_group(Provider::NewApi);let original=service.workers[&group].pending.clone();assert_eq!(service.workers.len(),2);
+        let group=service_group(Provider::Codex);let original=service.workers[&group].pending.clone();assert_eq!(service.workers.len(),2);
         let mut outdated=slow.clone();outdated.id="outdated".into();assert!(service.refresh_with(vec![outdated],run.clone()));
         assert!(service.refresh_with(vec![],run.clone()));
         let mut resumed=slow;resumed.id="resumed".into();assert!(service.refresh_with(vec![resumed],run.clone()));
@@ -730,8 +755,8 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
         assert!(service.workers.values().all(|worker|!worker.pending.lock().unwrap().running));assert!(events.try_recv().is_err());
     }
     #[test] fn stopped_quota_workers_keep_server_backoff_when_reenabled(){
-        let mut service=Service::start();let group=service_group(Provider::NewApi);let pending=PendingAccounts::default();
-        let account=Account{id:"limited".into(),provider:Provider::NewApi,alias:String::new(),source:PathBuf::new(),slot:None,enabled:true,pinned:false};
+        let mut service=Service::start();let group=service_group(Provider::Codex);let pending=PendingAccounts::default();
+        let account=Account{id:"limited".into(),provider:Provider::Codex,alias:String::new(),source:PathBuf::new(),slot:None,enabled:true,pinned:false};
         pending.lock().unwrap().cooldowns.insert((account.id.clone(),None,PathBuf::new()),(Instant::now()+Duration::from_secs(60),"限流中".into()));
         let(wake,_)=mpsc::sync_channel(1);service.workers.insert(group,Worker{pending:pending.clone(),wake});
         assert!(service.refresh_with(vec![account.clone()],|_,_|panic!("退避期间不能重新发请求")));
