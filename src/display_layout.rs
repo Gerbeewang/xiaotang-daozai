@@ -58,10 +58,6 @@ impl Display {
     /// 常显任务栏以本屏工作区为准。自动隐藏时，留出系统唤出热区。
     pub fn bottom_edge(&self)->i32 {
         let resting=self.resting_bottom_edge();
-        #[cfg(windows)]
-        if self.auto_bottom!=0 {
-            return self.visible_bottom_bar_top(resting).unwrap_or(resting);
-        }
         resting
     }
 
@@ -83,25 +79,6 @@ impl Display {
         b
     }
 
-    #[cfg(windows)]
-    fn visible_bottom_bar_top(&self,resting:i32)->Option<i32> {
-        use windows::Win32::{Foundation::{HWND,POINT,RECT},UI::WindowsAndMessaging::{GetWindowRect,IsWindowVisible,WindowFromPoint,GetAncestor,GA_ROOT}};
-        let hwnd=HWND(self.auto_bottom as _);
-        let mut r=RECT::default();
-        unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || GetWindowRect(hwnd,&mut r).is_err() ||
-                !self.bottom_bar_overlaps(Bounds{left:r.left,top:r.top,right:r.right,bottom:r.bottom}) {return None;}
-            // Explorer 有时保留原窗口矩形。沿任务栏取样，避免被岛体遮住的单点造成反复显隐。
-            let left=r.left.max(self.bounds.left);
-            let right=r.right.min(self.bounds.right)-1;
-            let y=resting-1;
-            let inset=8.min((right-left)/2);
-            [left+inset,left+(right-left)/2,right-inset].into_iter()
-                .any(|x|GetAncestor(WindowFromPoint(POINT{x,y}),GA_ROOT)==hwnd)
-                .then_some(r.top)
-        }
-    }
-
     fn bottom_bar_overlaps(&self,bar:Bounds)->bool {
         self.auto_bottom!=0 && bar.left<self.bounds.right && bar.right>self.bounds.left &&
             bar.top>=self.bounds.top && bar.bottom>=self.resting_bottom_edge() && bar.top<self.resting_bottom_edge()
@@ -109,87 +86,13 @@ impl Display {
     pub fn scale(&self,zoom:f32)->f32 {self.dpi as f32/96.0*zoom}
 }
 
-#[cfg(windows)]
-thread_local! {
-    static REFRESH_RATES: std::cell::RefCell<Option<Vec<([u16;32],u32)>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(windows)]
-pub fn invalidate_refresh_rates() {
-    REFRESH_RATES.with_borrow_mut(|rates| *rates=None);
-}
-
-#[cfg(any(windows,test))]
+#[cfg(test)]
 fn current_rate(precise:Option<u32>,mode_hz:u32)->u32 {
     // 部分驱动切换刷新率时不会广播分辨率变化，周期检查仍以当前模式为准。
     let nominal=mode_hz.saturating_mul(1000);
     precise.filter(|mhz|mode_hz<=1 || mhz.abs_diff(nominal)<=1000).unwrap_or(nominal)
 }
 
-#[cfg(windows)]
-fn active_refresh_rates() -> Vec<([u16;32],u32)> {
-    use windows_sys::Win32::{Devices::Display::*,Foundation::ERROR_SUCCESS};
-    // DEVMODE 只有整数 Hz。活动显示路径能区分 59.94/60、143.97/144 等模式。
-    unsafe {
-        let (mut path_count,mut mode_count)=(0,0);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&mut path_count,&mut mode_count)!=ERROR_SUCCESS {return Vec::new();}
-        let mut paths=vec![DISPLAYCONFIG_PATH_INFO::default();path_count as usize];
-        let mut modes=vec![DISPLAYCONFIG_MODE_INFO::default();mode_count as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&mut path_count,paths.as_mut_ptr(),&mut mode_count,modes.as_mut_ptr(),std::ptr::null_mut())!=ERROR_SUCCESS {return Vec::new();}
-        paths[..path_count as usize].iter().filter_map(|path| {
-            let rate=path.targetInfo.refreshRate;
-            let denominator=u64::from(rate.Denominator);
-            let mhz=u32::try_from((u64::from(rate.Numerator)*1000+denominator/2).checked_div(denominator)?).ok()?;
-            if mhz<=1000 {return None;}
-            let mut source=DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            source.header=DISPLAYCONFIG_DEVICE_INFO_HEADER{r#type:DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size:std::mem::size_of_val(&source) as u32,adapterId:path.sourceInfo.adapterId,id:path.sourceInfo.id};
-            (DisplayConfigGetDeviceInfo(&mut source.header)==0).then_some((source.viewGdiDeviceName,mhz))
-        }).collect()
-    }
-}
-
-#[cfg(windows)]
-pub fn connected()->Vec<Display>{
-    use windows::{core::PCWSTR,Win32::{Foundation::{BOOL,LPARAM,RECT},Graphics::Gdi::*,UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME}};
-    fn text(value:&[u16])->String {String::from_utf16_lossy(&value[..value.iter().position(|c|*c==0).unwrap_or(value.len())])}
-    unsafe extern "system" fn collect(monitor:HMONITOR,_:HDC,_:*mut RECT,data:LPARAM)->BOOL {
-        let mut info=MONITORINFOEXW::default();info.monitorInfo.cbSize=std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if GetMonitorInfoW(monitor,&mut info.monitorInfo).as_bool(){
-            let device=text(&info.szDevice);
-            let mut details=DISPLAY_DEVICEW{cb:std::mem::size_of::<DISPLAY_DEVICEW>() as u32,..Default::default()};
-            let found=EnumDisplayDevicesW(PCWSTR(info.szDevice.as_ptr()),0,&mut details,EDD_GET_DEVICE_INTERFACE_NAME).as_bool();
-            let stable_id=if found{text(&details.DeviceID)}else{String::new()};
-            let name=if found{text(&details.DeviceString)}else{String::new()};
-            let number=device.trim_start_matches(r"\\.\DISPLAY");let r=info.monitorInfo.rcMonitor;
-            let primary=info.monitorInfo.dwFlags&1!=0;
-            let label=crate::tr!("显示器 {number}{name} · {width} × {height}{primary}", "Display {number}{name} · {width} × {height}{primary}";
-                name=if name.is_empty(){String::new()}else{format!(" · {name}")}, width=r.right-r.left, height=r.bottom-r.top,
-                primary=if primary{crate::tr!(" · 主屏", " · Primary")}else{""});
-            let displays=&mut *(data.0 as *mut Vec<Display>);
-            use windows::Win32::UI::HiDpi::{GetDpiForMonitor,MDT_EFFECTIVE_DPI};
-            let (mut dpi,mut dpi_y)=(96,96);
-            if GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&mut dpi,&mut dpi_y).is_err() || dpi==0 {dpi=96;}
-            use windows::Win32::UI::Shell::{SHAppBarMessage,APPBARDATA,ABM_GETAUTOHIDEBAREX,ABE_BOTTOM};
-            let mut data=APPBARDATA{cbSize:std::mem::size_of::<APPBARDATA>() as u32,uEdge:ABE_BOTTOM,rc:r,..Default::default()};
-            let auto_bottom=SHAppBarMessage(ABM_GETAUTOHIDEBAREX,&mut data);
-            let work=info.monitorInfo.rcWork;
-            let precise=REFRESH_RATES.with_borrow_mut(|cache| {
-                cache.get_or_insert_with(active_refresh_rates).iter().find(|(name,_)|*name==info.szDevice).map(|entry|entry.1)
-            });
-            let mut mode=DEVMODEW{dmSize:std::mem::size_of::<DEVMODEW>() as u16,..Default::default()};
-            let mode_hz=if EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()),ENUM_CURRENT_SETTINGS,&mut mode).as_bool(){mode.dmDisplayFrequency}else{0};
-            let refresh_millihertz=current_rate(precise,mode_hz);
-            displays.push(Display{id:if stable_id.is_empty(){device}else{stable_id},label,bounds:Bounds{left:r.left,top:r.top,right:r.right,bottom:r.bottom},work:Bounds{left:work.left,top:work.top,right:work.right,bottom:work.bottom},auto_bottom,primary,dpi,refresh_millihertz});
-        }
-        BOOL(1)
-    }
-    let mut displays:Vec<Display>=Vec::new();
-    unsafe {let _=EnumDisplayMonitors(None,None,Some(collect),LPARAM(&mut displays as *mut Vec<Display> as isize));}
-    displays.sort_by(|a,b|a.label.cmp(&b.label));displays
-}
-
-#[cfg(not(windows))]
 pub fn connected()->Vec<Display>{Vec::new()}
 
 pub fn island_origin(m:Bounds, island_width:f32, scale:f32)->Option<(i32,i32)> {
@@ -383,35 +286,6 @@ mod bottom_dock_tests {
         assert!(!display.bottom_bar_overlaps(Bounds{left:-1920,right:0,top:1368,bottom:1440}));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn bottom_dock_follows_taskbar_on_every_reveal_and_retraction() {
-        use windows::{core::w,Win32::UI::WindowsAndMessaging::*};
-        let work=connected().into_iter().find(|d|d.primary).unwrap().work;
-        // 用临时原生栏覆盖一小段测试边界，验证窗口显隐与真实命中，无需修改系统任务栏。
-        let b=Bounds{left:work.left+30,right:work.left+150,top:work.top,bottom:work.top+90};
-        unsafe {
-            let hwnd=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,w!("BUTTON"),None,
-                WS_POPUP,b.left,b.bottom-24,b.right-b.left,24,None,None,None,None).unwrap();
-            let display=screen(b,b,hwnd.0 as usize);
-            let _=ShowWindow(hwnd,SW_SHOWNOACTIVATE);
-            let anchor=||{
-                let bounds=display.dock_bounds(Dock::Bottom,false);
-                let (_,y)=horizontal_origin(bounds,Dock::Bottom,1.5,0.0).unwrap();
-                y+(crate::app::WIN_H*1.5).round() as i32
-            };
-            let mut anchors=vec![anchor()];
-            for depth in [12,2,12,24] {
-                SetWindowPos(hwnd,None,b.left,b.bottom-depth,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE).unwrap();
-                anchors.push(anchor());
-            }
-            let _=ShowWindow(hwnd,SW_HIDE);
-            anchors.push(anchor());
-            DestroyWindow(hwnd).unwrap();
-            assert_eq!(anchors,[24,12,5,12,24,5].map(|depth|b.bottom-depth));
-        }
-    }
-
     #[test]
     fn secondary_without_taskbar_uses_its_own_physical_bottom() {
         let bounds=Bounds{left:-1920,top:-1080,right:0,bottom:0};
@@ -543,16 +417,6 @@ mod offset_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
-    #[test] fn connected_displays_have_valid_bounds_and_distinct_ids(){
-        let displays=connected();
-        for (i,display) in displays.iter().enumerate(){
-            println!("{}：{:?}",display.label,display.bounds);
-            assert!(!display.id.is_empty());assert!(island_origin(display.bounds,640.0,1.0).is_some());
-            assert!(!displays[..i].iter().any(|d|d.id==display.id));
-        }
-        if !displays.is_empty(){assert_eq!(displays.iter().filter(|d|d.primary).count(),1);}
-    }
     #[test] fn display_selection_survives_reordering_disconnect_and_reconnect(){
         let primary=Display{id:"internal".into(),label:"内屏".into(),bounds:Bounds{left:0,top:0,right:1920,bottom:1080},work:Bounds{left:0,top:0,right:1920,bottom:1080},auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000};
         let external=Display{id:"external".into(),label:"外屏".into(),bounds:Bounds{left:-2560,top:-400,right:0,bottom:1040},work:Bounds{left:-2560,top:-400,right:0,bottom:1040},auto_bottom:0,primary:false,dpi:144,refresh_millihertz:144_000};

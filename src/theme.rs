@@ -101,13 +101,19 @@ fn font_dirs() -> Vec<PathBuf> {
         }
     }
     v.push(PathBuf::from("assets/fonts"));
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    v.push(PathBuf::from(windir).join("Fonts"));
+    if let Some(home) = std::env::var_os("HOME") {
+        v.push(PathBuf::from(home).join("Library/Fonts"));
+    }
     for d in [
         "/usr/share/fonts/google-noto-cjk",
         "/usr/share/fonts/opentype/noto",
         "/usr/share/fonts/noto-cjk",
         "/usr/share/fonts/truetype",
+        // macOS 的系统字体：简体中文用冬青黑体（`Hiragino Sans GB.ttc`），
+        // 它有 W3 / W6 两档字重，字形覆盖大陆简体。
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        "/Library/Fonts",
     ] {
         v.push(PathBuf::from(d));
     }
@@ -185,46 +191,63 @@ fn shared_fonts()->&'static FontDefinitions {
     FONTS.get_or_init(build_fonts)
 }
 
-#[cfg(windows)]
-struct MappedFont {
-    _source:std::fs::File,
-    bytes:memmap2::Mmap,
-}
-
-#[cfg(windows)]
-impl MappedFont {
-    fn open(path:&Path)->std::io::Result<Self>{
-        use std::os::windows::fs::OpenOptionsExt;
-        // 保留文件句柄并禁止原地写入；允许系统以替换文件的方式更新字体。
-        let source=std::fs::OpenOptions::new().read(true).share_mode(0x1|0x4).open(path)?;
-        let bytes=unsafe{memmap2::Mmap::map(&source)?};
-        Ok(Self{_source:source,bytes})
-    }
-}
-
 fn font_bytes(path:&Path)->Option<&'static [u8]>{
-    #[cfg(windows)]
-    if let Ok(mapped)=MappedFont::open(path){
-        // 所有字体由进程级 OnceLock 持有，映射和只读句柄与排版器同寿命。
-        let mapped=Box::leak(Box::new(mapped));return Some(&mapped.bytes);
-    }
     Some(Box::leak(std::fs::read(path).ok()?.into_boxed_slice()))
 }
 
 /// 微软喜马拉雅体的字形比同字号的中文小一圈，放大后藏文与中文、英文大致等高。
 const TIBETAN_SCALE: f32 = 1.35;
 
+/// 字体的三项垂直度量（单位 em，即字号为 1 时的值）：上升量、下行量、行间隙。
+#[derive(Clone, Copy)]
+struct Metrics {
+    ascent: f32,
+    descent: f32,
+    line_gap: f32,
+}
+
+impl Metrics {
+    /// egui 的行高：上升量 + 下行量 + 行间隙。
+    fn row_height(self) -> f32 {
+        self.ascent + self.descent + self.line_gap
+    }
+
+    /// egui 摆放字形的公式：`y = 上升量 + 0.5 × (行的行高 − 本字体行高)`。
+    /// `row` 是回退链首字体（决定行高）的度量，`self` 是实际渲染该字形的字体。
+    fn glyph_y(self, row: Metrics) -> f32 {
+        self.ascent + 0.5 * (row.row_height() - self.row_height())
+    }
+}
+
+/// 从字体文件读出指定字面的垂直度量（`hhea` 表与每 em 单位数）。
+fn face_metrics(path: &Path, index: u32) -> Option<Metrics> {
+    let bytes = std::fs::read(path).ok()?;
+    let face = ab_glyph::FontRef::try_from_slice_and_index(&bytes, index).ok()?;
+    use ab_glyph::{Font as _, ScaleFont as _};
+    let scaled = face.as_scaled(1.0);
+    Some(Metrics {
+        ascent: scaled.ascent(),
+        // ab_glyph 的 descent 是负数，取绝对值得到下行量。
+        descent: -scaled.descent(),
+        line_gap: scaled.line_gap(),
+    })
+}
+
 fn build_fonts()->FontDefinitions {
     let dirs = font_dirs();
+    // 拉丁字体：Windows 用 Segoe UI；macOS 用 Helvetica Neue（`HelveticaNeue.ttc`），
+    // 常规（400）、中等（500）、粗体（700）在同一个合集里，索引依次为 0、10、1。
     let latin = [
-        find(&[("segoeui.ttf", 0), ("selawk.ttf", 0)], &dirs),
-        find(&[("seguisb.ttf", 0), ("selawksb.ttf", 0), ("segoeuib.ttf", 0)], &dirs),
-        find(&[("segoeuib.ttf", 0), ("selawkb.ttf", 0)], &dirs),
+        find(&[("segoeui.ttf", 0), ("selawk.ttf", 0), ("HelveticaNeue.ttc", 0)], &dirs),
+        find(&[("seguisb.ttf", 0), ("selawksb.ttf", 0), ("segoeuib.ttf", 0), ("HelveticaNeue.ttc", 10)], &dirs),
+        find(&[("segoeuib.ttf", 0), ("selawkb.ttf", 0), ("HelveticaNeue.ttc", 1)], &dirs),
     ];
+    // macOS 的冬青黑体：`Hiragino Sans GB.ttc` 里索引 0 是 W3（常规）、索引 2 是 W6（粗体）；
+    // 索引 1 和 3 是给系统界面用的 Interface 版本，不取。
     let cjk = [
-        find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2)], &dirs),
-        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2)], &dirs),
-        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2)], &dirs),
+        find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2), ("Hiragino Sans GB.ttc", 0)], &dirs),
+        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2), ("Hiragino Sans GB.ttc", 0)], &dirs),
+        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2), ("Hiragino Sans GB.ttc", 2)], &dirs),
     ];
 
     let korean = [
@@ -256,15 +279,27 @@ fn build_fonts()->FontDefinitions {
         FontFamily::Name("semibold".into()),
         FontFamily::Name("bold".into()),
     ];
+    // egui 按「每个字形各自字体的上升量 + 行高差的一半」摆放字形，中英文混排时两者不在同一条基线上。
+    // 把回退字体的字形整体下移，让它与排在前面的拉丁字体对齐；偏移量按实际字体文件算出，不写死常数。
+    let align = |fonts: &mut FontDefinitions, key: &str, row: &Option<Face>, face: &Option<Face>| {
+        let (Some(row), Some(face)) = (row.as_ref(), face.as_ref()) else { return };
+        let (Some(row), Some(metrics)) = (face_metrics(&row.path, row.index), face_metrics(&face.path, face.index)) else { return };
+        let offset = row.glyph_y(row) - metrics.glyph_y(row);
+        if let Some(data) = fonts.font_data.get_mut(key) {
+            Arc::make_mut(data).tweak.y_offset_factor = offset;
+        }
+    };
     for (i, fam) in families.iter().enumerate() {
         let mut list = Vec::new();
         if let Some(k) = add(&mut fonts, &latin[i], format!("latin{i}")) {
             list.push(k);
         }
         if let Some(k) = add(&mut fonts, &cjk[i], format!("cjk{i}")) {
+            align(&mut fonts, &k, &latin[i], &cjk[i]);
             list.push(k);
         }
         if let Some(k) = add(&mut fonts, &korean[usize::from(i > 0)], format!("korean{i}")) {
+            align(&mut fonts, &k, &latin[i], &korean[usize::from(i > 0)]);
             list.push(k);
         }
         if let Some(k) = add(&mut fonts, &tibetan, "tibetan".into()) {
@@ -290,66 +325,24 @@ pub fn app_icon()->std::sync::Arc<eframe::egui::IconData>{
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
+    /// 中英文混排时，回退字体的字形要落在与首字体相同的基线上。
+    /// egui 的公式是 `y = 上升量 + 0.5 × (行高 − 本字体行高)`，对齐后两者相等。
     #[test]
-    fn korean_titles_and_lyrics_have_glyphs_in_all_weights(){
-        let ctx=eframe::egui::Context::default();
-        super::load_fonts(&ctx);
-        let _=ctx.run(Default::default(),|ctx|{
-            for weight in [super::W::Regular,super::W::Semibold,super::W::Bold]{
-                let font=super::font(14.0,weight);
-                for ch in "눈, 코, 입 향기로운 숨을 담은 너의 코 사랑해 眼鼻嘴 TAEYANG ㄱㄴㅏ".chars().filter(|c|!c.is_whitespace()){
-                    assert!(ctx.fonts(|f|f.has_glyph(&font,ch)),"缺少字形：{ch}，字体：{font:?}");
-                }
-            }
-        });
+    fn fallback_glyphs_share_the_baseline_of_the_first_font() {
+        let row = super::Metrics { ascent: 0.952, descent: 0.213, line_gap: 0.028 };
+        let fallback = super::Metrics { ascent: 0.880, descent: 0.120, line_gap: 0.500 };
+        // 未对齐前两者不在同一基线上。
+        assert!((row.glyph_y(row) - fallback.glyph_y(row)).abs() > 0.2);
+        // 偏移量按「首字体基线 − 回退字体基线」计算，加上后正好对齐。
+        let offset = row.glyph_y(row) - fallback.glyph_y(row);
+        assert!((fallback.glyph_y(row) + offset - row.glyph_y(row)).abs() < 1e-6);
     }
 
-    /// #200：维语歌词转换后用到的连写字形、藏文歌词，在三档字重下都要有字形（不能显示成方框）。
-    #[cfg(windows)]
+    /// 行高按 egui 的定义：上升量 + 下行量 + 行间隙。
     #[test]
-    fn uyghur_and_tibetan_lyrics_have_glyphs_in_all_weights(){
-        let ctx=eframe::egui::Context::default();
-        super::load_fonts(&ctx);
-        // 覆盖维语全部字母：每个字母在词首、词中、词尾、独立各出现一次。
-        let uyghur="سوي گۈ دىگەن شۇنداق بولامدۇ يايرىم سېنى سېغىندىم شۇنچە ئا ئە ب پ ت ج چ خ د ر ز ژ س ش غ ف ق ك گ ڭ ل م ن ھ و ۇ ۆ ۈ ۋ ې ى ي ئ لا بلا بەبە بۆبۆ بڭب بھب بېب بىب";
-        let shown=crate::rtl_text::display(uyghur).into_owned();
-        let tibetan="བཀྲ་ཤིས་བདེ་ལེགས། སྐྱིད་པོ། གྲོགས་པོ། ཁྱེད་རང་།";
-        let _=ctx.run(Default::default(),|ctx|{
-            for weight in [super::W::Regular,super::W::Semibold,super::W::Bold]{
-                let font=super::font(14.0,weight);
-                for ch in shown.chars().chain(tibetan.chars()).filter(|c|!c.is_whitespace()){
-                    assert!(ctx.fonts(|f|f.has_glyph(&font,ch)),"缺少字形：U+{:04X}，字体：{font:?}",ch as u32);
-                }
-            }
-        });
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn mapped_fonts_prevent_in_place_writes_and_keep_shared_reads(){
-        let path=std::env::temp_dir().join(format!("daozai-font-map-{}-{}.bin",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::write(&path,b"readonly font fixture").unwrap();
-        let mapped=super::MappedFont::open(&path).unwrap();
-        assert_eq!(&mapped.bytes[..],b"readonly font fixture");
-        assert_eq!(std::fs::read(&path).unwrap(),b"readonly font fixture");
-        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err(),"映射存活期间不能允许原地改写字体");
-        drop(mapped);std::fs::remove_file(path).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn system_font_bytes_use_read_only_file_mapping(){
-        #[link(name="kernel32")]
-        unsafe extern "system"{
-            fn K32GetMappedFileNameW(process:*mut core::ffi::c_void,address:*const core::ffi::c_void,buffer:*mut u16,size:u32)->u32;
-        }
-        let fonts=super::shared_fonts();let font=&fonts.font_data["cjk0"];
-        let mut name=[0u16;1024];
-        let count=unsafe{K32GetMappedFileNameW(windows::Win32::System::Threading::GetCurrentProcess().0,font.font.as_ptr().cast(),name.as_mut_ptr(),name.len()as u32)};
-        assert!(count>0,"中文字体仍占用完整的私有堆副本，没有复用系统字体文件页");
-        let name=String::from_utf16_lossy(&name[..count as usize]).to_lowercase();
-        assert!([".ttc",".ttf",".otf"].iter().any(|suffix|name.ends_with(suffix)),"映射必须来自实际字体文件");
+    fn row_height_follows_egui_definition() {
+        let metrics = super::Metrics { ascent: 0.952, descent: 0.213, line_gap: 0.028 };
+        assert!((metrics.row_height() - 1.193).abs() < 1e-6);
     }
 
     #[test]

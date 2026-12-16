@@ -1,11 +1,12 @@
 [package]
 name = "daozai"
-version = "0.6.77"
+version = "0.6.78"
 edition = "2021"
 license = "MIT"
-description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
-repository = "https://github.com/Renly1994/xiaotang-daozai"
+description = "岛仔 macOS 桌面伙伴与信息岛"
+repository = "https://github.com/Gerbeewang/xiaotang-daozai"
 default-run = "daozai"
+autobins = false
 
 [lib]
 name = "daozai"
@@ -15,10 +16,6 @@ path = "src/lib.rs"
 name = "daozai"
 path = "src/main.rs"
 
-[[bin]]
-name = "daozai-codex-adapter"
-path = "src/bin/daozai-codex-adapter.rs"
-
 # 无窗口演示录制器：脚本驱动 + 软件光栅化，输出 RGBA 帧流给 ffmpeg。
 [[bin]]
 name = "daozai-record"
@@ -27,20 +24,12 @@ required-features = ["record"]
 
 [features]
 record = []
-sdk-js = ["dep:ab_glyph"]
-sdk-material = [
-  "dep:bytemuck", "dep:pollster",
-  "eframe/direct-composition",
-  "windows/Graphics", "windows/Graphics_Capture", "windows/Graphics_DirectX", "windows/Graphics_DirectX_Direct3D11",
-  "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D11",
-  "windows/Win32_Graphics_Dxgi", "windows/Win32_Graphics_Dxgi_Common",
-  "windows/Win32_System_WinRT_Direct3D11", "windows/Win32_System_WinRT_Graphics_Capture",
-]
+sdk-js = []
+# 保留插件 SDK 的材质声明，macOS 不启用原生材质渲染。
+sdk-material = []
 sdk-wasm = ["dep:wasmi"]
 
 [patch.crates-io]
-imap = { path = "vendor/imap" }
-imap-proto = { path = "vendor/imap-proto" }
 eframe = { path = "vendor/eframe" }
 egui = { path = "vendor/egui" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
@@ -49,7 +38,8 @@ wgpu-hal = { path = "vendor/wgpu-hal" }
 ureq = { path = "vendor/ureq" }
 
 [dependencies]
-ab_glyph = { version = "0.2", optional = true }
+# 读取字体度量（上升量 / 下行量 / 行间隙），用于对齐中英文混排的基线。
+ab_glyph = "0.2"
 eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
 egui_extras = { version = "0.31", default-features = false, features = ["svg", "image"] }
 svgtypes = "0.13"
@@ -75,82 +65,31 @@ rrule = "0.14.0"
 rquickjs = "0.8"
 wasmi = { version = "=0.46.0", optional = true, default-features = false, features = ["std"] }
 
-# Linux 下 winit 至少要一个后端才能编译（只用于开发/录制，正式目标是 Windows）。
+# macOS 外壳：与 winit 0.30 共用同一套 objc2 版本，避免引入第二份 AppKit 绑定。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.5.3", features = ["relax-sign-encoding"] }
+block2 = "0.5"
+objc2-app-kit = { version = "0.2.2", features = [
+  "NSAlert", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSControl",
+  "NSCursor", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem",
+  "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSOpenPanel", "NSPanel", "NSPasteboard",
+  "NSPasteboardItem", "NSResponder", "NSRunningApplication",
+  "NSSavePanel", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "libc",
+  "NSWindow", "NSWindowScripting", "NSWorkspace", "block2",
+] }
+objc2-foundation = { version = "0.2.2", features = [
+  "NSArray", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError",
+  "NSGeometry", "NSObject", "NSProcessInfo", "NSRange", "NSString", "NSThread", "NSURL",
+  "NSValue", "NSOperation", "block2",
+] }
+core-graphics = "0.23"
+core-foundation = "0.9"
+# 性能采集用 host_processor_info / host_statistics64 读 CPU 与内存。
+libc = "0.2"
+
+# Linux 仅供无窗口录制和测试，winit 要求启用一个窗口后端。
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
-
-[target.'cfg(windows)'.dependencies]
-bytemuck = { version = "1", features = ["derive"], optional = true }
-pollster = { version = "0.4", optional = true }
-zip = { version = "9.7", default-features = false, features = ["deflate-flate2"] }
-ureq = { version = "2.12", default-features = false, features = ["native-tls"] }
-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-clipboard-win = "5.4.3"
-wgpu = { version = "24", default-features = false, features = ["dx12"] }
-memmap2 = "0.9.12"
-windows = { version = "0.58", features = [
-  "Win32_Foundation",
-  "Win32_Graphics_Gdi",
-  "Win32_Graphics_Dwm",
-  "Win32_System_LibraryLoader",
-  "Win32_System_Memory",
-  "Wdk_Graphics_Direct3D", "Win32_Graphics_Dxgi", "Win32_System_Performance", "Wdk_System_SystemInformation", "Win32_System_ProcessStatus",
-  "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
-  "Win32_System_Com",
-  "Win32_System_Com_StructuredStorage",
-  "Win32_System_DataExchange",
-  "Win32_Security",
-  "Win32_Security_Cryptography",
-  "Win32_Security_Cryptography_Catalog",
-  "Win32_Security_Cryptography_Sip",
-  "Win32_Security_WinTrust",
-  "Win32_System_Power",
-  "Win32_System_Registry",
-  "Win32_System_SystemInformation",
-  "Win32_System_Threading",
-  "Win32_System_IO",
-  "Win32_System_JobObjects",
-  "Win32_System_Pipes",
-  "Win32_System_RemoteDesktop",
-  "Win32_System_Diagnostics_ToolHelp",
-  "Win32_System_Diagnostics_Debug",
-  "Win32_Storage_FileSystem",
-  "Win32_Storage_Packaging_Appx",
-  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController",
-  "Win32_UI_Input_Ime", "Win32_UI_TextServices",
-  "Win32_UI_Accessibility",
-  "Win32_UI_HiDpi",
-  "Win32_UI_Shell",
-  "Win32_UI_WindowsAndMessaging",
-  "Media_Control",
-  "Media_Ocr", "Graphics_Imaging", "Data_Pdf", "Globalization", "Storage",
-  "Foundation",
-  "Foundation_Collections",
-  "Storage_Streams",
-  "Win32_Media_Audio_Endpoints",
-  "Win32_Media_Audio",
-  "Win32_System_WinRT",
-  "Win32_System_WinRT_Composition", "UI_Composition", "UI_Composition_Desktop", "System", "Foundation_Numerics",
-  "UI_Notifications_Management",
-  "UI_Notifications", "ApplicationModel",
-  "Win32_System_Ole", "Win32_UI_Shell_Common", "Networking_Connectivity",
-  "Win32_Devices_DeviceAndDriverInstallation",
-  "Win32_Devices_HumanInterfaceDevice",
-  "Win32_Devices_Properties",
-  "Win32_Devices_Bluetooth",
-  "Devices_Bluetooth", "Devices_Enumeration", "Devices_Bluetooth_GenericAttributeProfile",
-  "Devices_Bluetooth_Advertisement", "Devices_Power", "Gaming_Input", "implement",
-] }
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Devices_Display", "Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
-# v0.5.5 邮件：IMAP 走系统 TLS，凭据进 Windows 凭据管理器。
-imap = "2.4"
-imap-proto = "0.10.2"
-native-tls = "0.2"
-keyring = { version = "3", features = ["windows-native"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-egui-wgpu = { version = "0.31", default-features = false, features = ["surface-test"] }
-pollster = "0.4"
 
 [profile.release]
 opt-level = 3

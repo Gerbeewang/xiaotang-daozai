@@ -1,46 +1,7 @@
-//! 系统媒体会话（SMTC）读取：Windows 10/11 的“正在播放”。
-//! 与原工具使用同一套 API（GlobalSystemMediaTransportControlsSessionManager）。
+//! 系统媒体状态与播放进度。macOS 由 macos::media 提供播放信息。
 
 #[path="apple_music.rs"]
 mod apple_music;
-#[cfg(windows)]
-#[path="netease_timeline.rs"]
-mod netease_timeline;
-#[cfg(windows)]
-#[path="netease_playback.rs"]
-mod netease_playback;
-#[cfg(windows)]
-#[path="bodian.rs"]
-pub(crate) mod bodian;
-#[cfg(windows)]
-#[path="kuwo.rs"]
-pub(crate) mod kuwo;
-#[cfg(windows)]
-#[path="kugou_metadata.rs"]
-mod kugou_metadata;
-#[cfg(windows)]
-#[path="kugou_control.rs"]
-mod kugou_control;
-#[cfg(windows)]
-#[path="player_seek.rs"]
-mod player_seek;
-#[cfg(windows)]
-#[path="player_process.rs"]
-pub(crate) mod player_process;
-#[cfg(windows)]
-#[path="music_log.rs"]
-pub(crate) mod music_log;
-#[cfg(windows)]
-#[path="music_compat.rs"]
-pub(crate) mod music_compat;
-
-#[cfg(windows)]
-#[path="music_gaps.rs"]
-mod music_gaps;
-
-#[cfg(windows)]
-#[path="cover_search.rs"]
-mod cover_search;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -69,7 +30,7 @@ pub struct NowPlaying {
     pub duration: f64,
     pub artwork: Option<Arc<eframe::egui::ColorImage>>,
     pub playback_type: MediaKind,
-    /// 当前播放器在 Windows 音量混合器中的音量与静音状态。
+    /// 当前播放器的音量与静音状态。
     pub volume: Option<(u32,bool)>,
 }
 
@@ -115,17 +76,6 @@ impl ArtworkWorker {
 
 #[derive(Default)]
 struct ArtworkCache {
-    #[cfg(windows)]
-    kugou:kugou_metadata::Cache,
-    #[cfg(windows)]
-    kugou_timeline:KugouTimeline,
-    #[cfg(windows)]
-    system:Option<(NowPlaying,std::time::Instant)>,
-    #[cfg(windows)]
-    manager:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
-    /// 系统事件通知与当前登记状态。
-    #[cfg(windows)]
-    events:Option<MediaEvents>,
     key: String,
     bytes: Vec<u8>,
     image: Option<Arc<eframe::egui::ColorImage>>,
@@ -139,17 +89,8 @@ struct ArtworkCache {
 impl ArtworkCache {
     fn clear(&mut self,keep_manager:bool){
         let worker=self.worker.take();let pending=self.pending;
-        #[cfg(windows)] let (manager,events)=if keep_manager{(self.manager.take(),self.events.take())}else{(None,None)};
-        #[cfg(not(windows))] let _=keep_manager;
+        let _=keep_manager;
         *self=Self{worker,pending,..Default::default()};
-        #[cfg(windows)] {self.manager=manager;self.events=events;}
-    }
-    #[cfg(windows)]
-    fn system_result(&mut self,result:Result<Option<NowPlaying>,()>,now:std::time::Instant)->Option<NowPlaying>{
-        match result {
-            Ok(media)=>{self.system=media.clone().map(|media|(media,now));media},
-            Err(())=>self.system.as_ref().filter(|(_,at)|now.duration_since(*at)<=Duration::from_secs(2)).map(|(media,_)|media.clone()),
-        }
     }
     fn poll(&mut self,key:String,load:impl FnOnce()->Option<Vec<u8>>+Send+'static)->Option<Arc<eframe::egui::ColorImage>> {
         self.poll_at(key,load,std::time::Instant::now())
@@ -204,100 +145,6 @@ fn decode_artwork(bytes:&[u8])->Option<eframe::egui::ColorImage> {
     Some(eframe::egui::ColorImage::from_rgba_unmultiplied([image.width() as usize,image.height() as usize],image.as_raw()))
 }
 
-#[cfg(windows)]
-#[derive(Debug)]
-pub(crate) struct MediaQueryError {
-    stage: &'static str,
-    operation: Option<&'static str>,
-    kind: &'static str,
-    hresult: Option<u32>,
-}
-
-#[cfg(windows)]
-impl MediaQueryError {
-    pub(crate) fn new(stage: &'static str, kind: &'static str) -> Self {
-        Self { stage, operation: None, kind, hresult: None }
-    }
-
-    pub(crate) fn windows(stage: &'static str, error: windows::core::Error) -> Self {
-        Self { hresult: Some(error.code().0 as u32), ..Self::new(stage, "WindowsError") }
-    }
-
-    fn in_operation(self, operation: &'static str) -> Self {
-        Self { operation: Some(operation), ..self }
-    }
-
-    pub(crate) fn json(self) -> serde_json::Value {
-        use serde_json::json;
-        let stage = self.operation.map_or_else(|| self.stage.to_owned(), |operation| format!("{operation}.{}", self.stage));
-        let mut value = json!({"Stage": stage, "Kind": self.kind});
-        if let Some(code) = self.hresult {
-            value["HRESULT"] = json!(format!("0x{code:08X}"));
-        }
-        value
-    }
-}
-
-#[cfg(windows)]
-fn media_result<T:windows::core::RuntimeType+'static>(start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Option<T>{
-    media_result_in(&crate::resources::ASYNC,start).ok()
-}
-
-/// 封面请求单独计数：播放器的封面接口卡住时，最多占满封面自己的名额，不影响歌名、进度和播放控制。
-#[cfg(windows)]
-fn artwork_result<T:windows::core::RuntimeType+'static>(start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Option<T>{
-    media_result_in(&crate::resources::ASYNC_ARTWORK,start).ok()
-}
-
-#[cfg(windows)]
-fn media_result_in<T:windows::core::RuntimeType+'static>(lane:&'static crate::resources::Lane,start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Result<T,MediaQueryError>{
-    // 必须在创建 WinRT 请求之前占用名额；超时请求保留到确认终止。
-    thread_local!{static RETRY_AT:std::cell::Cell<Option<std::time::Instant>>=const{std::cell::Cell::new(None)};}
-    let now=std::time::Instant::now();
-    if RETRY_AT.with(|at|at.get().is_some_and(|at|now<at)){return Err(MediaQueryError::new("Start","RetryBackoff"));}
-    crate::resources::PENDING.reap(now);
-    let lease=lane.acquire().ok_or_else(||MediaQueryError::new("Start","CapacityReached"))?;
-    let operation=start().map_err(|error|{
-        RETRY_AT.with(|at|at.set(Some(now+Duration::from_secs(2))));
-        MediaQueryError::windows("Start",error)
-    })?;
-    let start=std::time::Instant::now();
-    loop {
-        let status=operation.Status();
-        if status.as_ref().is_ok_and(|status|*status!=windows::Foundation::AsyncStatus::Started){break;}
-        if start.elapsed()>=Duration::from_millis(500){
-            let _=operation.Cancel();
-            crate::resources::TIMEOUTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-            let after=std::time::Instant::now()+Duration::from_secs(30);
-            RETRY_AT.with(|at|at.set(Some(after)));
-            crate::resources::PENDING.retain(lease,move||operation.Status().is_ok_and(|status|status!=windows::Foundation::AsyncStatus::Started) && operation.Close().is_ok(),after);
-            return Err(match status {
-                Ok(_) => MediaQueryError::new("Status","Timeout"),
-                Err(error) => MediaQueryError::windows("Status",error),
-            });
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let result=operation.GetResults().map_err(|error|MediaQueryError::windows("GetResults",error));
-    let _=operation.Close();
-    result
-}
-
-#[cfg(windows)]
-fn read_artwork(props:&windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties)->Option<Vec<u8>> {
-    use windows::core::Interface;
-    use windows::Storage::Streams::DataReader;
-    let stream=artwork_result(||props.Thumbnail()?.OpenReadAsync())?;
-    let size=stream.Size().ok()?;
-    if size==0 || size>8*1024*1024 {return None;}
-    let reader=DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
-    let count=artwork_result::<u32>(||reader.LoadAsync(size as u32)?.cast())?;
-    if count!=size as u32 {return None;}
-    let mut bytes=vec![0;count as usize];
-    reader.ReadBytes(&mut bytes).ok()?;
-    Some(bytes)
-}
-
 /// QQ 音乐在系统媒体会话里的身份名：22.76 及以前是 `QQMusic.exe`，22.82 起改为 `Tencent.QQMusic`。
 /// 进度拖动、音量都要认出它；会话查找仍用原始身份名。
 pub(crate) fn is_qqmusic(source:&str)->bool {
@@ -349,88 +196,6 @@ fn choose_media_for_source(system:Option<NowPlaying>,native:Option<NowPlaying>,p
     choose_media(system,native)
 }
 
-#[cfg(windows)]
-type EventToken=windows::Foundation::EventRegistrationToken;
-#[cfg(windows)]
-type EventRegistration<'a>=(&'a dyn Fn()->windows::core::Result<EventToken>,&'a dyn Fn(EventToken)->windows::core::Result<()>);
-
-/// 同组事件全部成功才保留；中途失败时注销已登记的回调。
-#[cfg(windows)]
-fn register_media_events<const N:usize>(events:[EventRegistration<'_>;N])->windows::core::Result<[EventToken;N]>{
-    let mut tokens=[EventToken::default();N];
-    for (index,(register,_)) in events.iter().enumerate() {
-        match register() {
-            Ok(token)=>tokens[index]=token,
-            Err(error)=>{
-                for ((_,remove),token) in events.iter().zip(&tokens[..index]) {let _=remove(*token);}
-                return Err(error);
-            }
-        }
-    }
-    Ok(tokens)
-}
-
-/// 系统媒体会话切歌、暂停或跳转时提前唤醒采样线程。
-#[cfg(windows)]
-struct MediaEvents {
-    wake:std::thread::Thread,
-    manager:Option<(windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,[EventToken;2])>,
-    sessions:Vec<(windows::Media::Control::GlobalSystemMediaTransportControlsSession,[EventToken;3])>,
-    manager_failed:bool,
-    sessions_complete:bool,
-}
-#[cfg(windows)]
-impl MediaEvents {
-    fn new()->Self {Self{wake:std::thread::current(),manager:None,sessions:Vec::new(),manager_failed:false,sessions_complete:false}}
-    /// 事件已正常登记，可以放慢定时检查。
-    fn active(&self)->bool {self.manager.is_some() && self.sessions_complete}
-    fn sync(&mut self,manager:&windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,sessions:&[windows::Media::Control::GlobalSystemMediaTransportControlsSession]) {
-        use windows::Foundation::TypedEventHandler;
-        if self.manager_failed {return;}
-        if self.manager.as_ref().is_some_and(|(m,_)|m!=manager) {self.release();}
-        if self.manager.is_none() {
-            let (a,b)=(self.wake.clone(),self.wake.clone());
-            let a=TypedEventHandler::new(move|_,_|{a.unpark();Ok(())});
-            let b=TypedEventHandler::new(move|_,_|{b.unpark();Ok(())});
-            let tokens=register_media_events([
-                (&||manager.SessionsChanged(&a),&|token|manager.RemoveSessionsChanged(token)),
-                (&||manager.CurrentSessionChanged(&b),&|token|manager.RemoveCurrentSessionChanged(token)),
-            ]);
-            match tokens {Ok(tokens)=>self.manager=Some((manager.clone(),tokens)),Err(_)=>{self.manager_failed=true;return;}}
-        }
-        // 已退出的会话注销事件；新出现的会话登记。
-        self.sessions.retain(|(session,tokens)|{
-            let keep=sessions.contains(session);
-            if !keep {let _=session.RemoveMediaPropertiesChanged(tokens[0]);let _=session.RemovePlaybackInfoChanged(tokens[1]);let _=session.RemoveTimelinePropertiesChanged(tokens[2]);}
-            keep
-        });
-        for session in sessions {
-            if self.sessions.iter().any(|(known,_)|known==session) {continue;}
-            let (a,b,c)=(self.wake.clone(),self.wake.clone(),self.wake.clone());
-            let a=TypedEventHandler::new(move|_,_|{a.unpark();Ok(())});
-            let b=TypedEventHandler::new(move|_,_|{b.unpark();Ok(())});
-            let c=TypedEventHandler::new(move|_,_|{c.unpark();Ok(())});
-            let tokens=register_media_events([
-                (&||session.MediaPropertiesChanged(&a),&|token|session.RemoveMediaPropertiesChanged(token)),
-                (&||session.PlaybackInfoChanged(&b),&|token|session.RemovePlaybackInfoChanged(token)),
-                (&||session.TimelinePropertiesChanged(&c),&|token|session.RemoveTimelinePropertiesChanged(token)),
-            ]);
-            if let Ok(tokens)=tokens {self.sessions.push((session.clone(),tokens));}
-        }
-        // 会话登记不完整时沿用原定时间隔，并在下一轮补登记。
-        self.sessions_complete=self.sessions.len()==sessions.len();
-    }
-    fn release(&mut self) {
-        for (session,tokens) in self.sessions.drain(..) {
-            let _=session.RemoveMediaPropertiesChanged(tokens[0]);let _=session.RemovePlaybackInfoChanged(tokens[1]);let _=session.RemoveTimelinePropertiesChanged(tokens[2]);
-        }
-        if let Some((manager,tokens))=self.manager.take() {let _=manager.RemoveSessionsChanged(tokens[0]);let _=manager.RemoveCurrentSessionChanged(tokens[1]);}
-        self.sessions_complete=false;
-    }
-}
-#[cfg(windows)]
-impl Drop for MediaEvents {fn drop(&mut self){self.release();}}
-
 /// 系统事件可用时的定时检查间隔：系统会话的变化由事件即时唤醒，只需低频兜底；
 /// 进度靠读播放器内存的来源（酷狗、网易云、波点、酷我）没有事件，仍按原间隔读取。
 fn event_interval(requested:u32,idle:bool,source:&str)->u32 {
@@ -439,201 +204,39 @@ fn event_interval(requested:u32,idle:bool,source:&str)->u32 {
     if memory {requested}else{requested.max(1000)}
 }
 
-#[cfg(windows)]
-fn query(artwork:&mut ArtworkCache) -> Option<NowPlaying> {
-    let result=query_system(artwork);artwork.system_result(result,std::time::Instant::now())
-}
-
-#[cfg(windows)]
-fn query_system(artwork:&mut ArtworkCache) -> Result<Option<NowPlaying>,()> {
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
-
-    if artwork.manager.is_none(){artwork.manager=media_result(GlobalSystemMediaTransportControlsSessionManager::RequestAsync);}
-    let mgr=artwork.manager.clone().ok_or(())?;
-    let current=mgr.GetCurrentSession().ok();
-    let mut sessions=current.iter().cloned().collect::<Vec<_>>();
-    let all=mgr.GetSessions().map_err(|_|{artwork.manager=None;artwork.events=None;})?;
-    for session in all{if !sessions.contains(&session){sessions.push(session);}}
-    artwork.events.get_or_insert_with(MediaEvents::new).sync(&mgr,&sessions);
-    if sessions.is_empty(){return Ok(None);}
-    // 先比较全部会话；视频不能遮挡音乐，封面只为最终选中的会话读取。
-    let previous=artwork.system.as_ref().map(|(media,_)|media.source.clone());
-    let mut unreadable_previous=false;
-    let (session,mut media)=sessions.iter().filter_map(|session|{
-        let media=read_session(session,artwork);
-        if media.is_none() && session.SourceAppUserModelId().ok().is_some_and(|id|previous.as_deref()==Some(id.to_string().as_str())){unreadable_previous=true;}
-        media.map(|media|(session,media))
-    })
-        .min_by_key(|(_,media)|media_rank(media)).ok_or(())?;
-    music_log::player(&media.source);
-    // 当前播放器正在重载时，不把暂停中的另一客户端当成用户切换了播放源。
-    if media_rank(&media)>0 && unreadable_previous{return Err(());}
-    let key=format!("{}|{}|{}|{}",media.source,media.title,media.artist,media.album);
-    let session=session.clone();
-    let title=media.title.clone();
-    media.artwork=artwork.poll(key,move ||{
-        let props=artwork_result(||session.TryGetMediaPropertiesAsync())?;
-        if media_text(props.Title())?!=title{return None;}read_artwork(&props)
-    });
-    Ok(Some(media))
-}
-
-#[cfg(windows)]
-fn media_text(value:windows::core::Result<windows::core::HSTRING>)->Option<String>{
-    let value=value.unwrap_or_default();
-    if value.len()>4096{crate::resources::REJECTED_DATA.fetch_add(1,std::sync::atomic::Ordering::Relaxed);return None;}
-    Some(value.to_string())
-}
-
-#[cfg(windows)]
-#[derive(Default)]
-struct KugouTimeline {
-    track: Option<(String, String)>,
-    system: Option<(Option<u64>, Option<f64>, f64)>,
-    stale_system: Option<(Option<u64>, Option<f64>, f64)>,
-    position: Option<f64>,
-    previous_track: Option<(f64, std::time::Instant)>,
-    accessible: Option<(std::time::Instant, Option<(f64,f64)>)>,
-}
-
-#[cfg(windows)]
-impl KugouTimeline {
-    fn begin(&mut self, title:&str, artist:&str, stamp:Option<u64>, raw:Option<f64>, duration:f64, now:std::time::Instant)->bool {
-        if !self.track.as_ref().is_some_and(|(t,a)|t==title && a==artist) {
-            self.track=Some((title.to_owned(),artist.to_owned()));
-            self.stale_system=self.system;
-            self.accessible=None;
-            self.previous_track=self.position.take().map(|pos|(pos,now));
-        }
-        self.system=Some((stamp,raw,duration));
-        if self.system==self.stale_system {return false;}
-        self.stale_system=None;
-        true
-    }
-
-    fn fallback(&mut self, pos:f64, duration:f64, now:std::time::Instant)->Option<f64> {
-        if !pos.is_finite() || pos<0.0 || (duration>0.0 && pos>duration+1.0) {return None;}
-        if let Some((old,at))=self.previous_track {
-            let elapsed=now.saturating_duration_since(at).as_secs_f64();
-            if pos>2.0 && (old-1.0..=old+elapsed+2.0).contains(&pos) {return None;}
-        }
-        self.previous_track=None;
-        self.position=Some(pos);
-        Some(pos)
-    }
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn kugou_track_change_rejects_the_previous_timeline_and_accepts_a_new_position() {
-    let now=std::time::Instant::now();
-    let mut clock=KugouTimeline::default();
-    assert!(clock.begin("第一首","歌手",Some(10),Some(58.0),180.0,now));
-    assert_eq!(clock.fallback(58.0,180.0,now),Some(58.0));
-    assert!(!clock.begin("第二首","歌手",Some(10),Some(58.0),180.0,now));
-    assert_eq!(clock.fallback(59.0,220.0,now),None);
-    assert!(!clock.begin("第二首","歌手",Some(10),Some(58.0),180.0,now));
-    assert_eq!(clock.fallback(0.0,220.0,now),Some(0.0));
-    assert!(clock.begin("第二首","歌手",Some(20),Some(1.0),220.0,now));
-}
-
-#[cfg(windows)]
-fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportControlsSession,artwork:&mut ArtworkCache)->Option<NowPlaying>{
-    let props=media_result(||session.TryGetMediaPropertiesAsync())?;
-    let title = media_text(props.Title())?;
-    let mut artist = media_text(props.Artist())?;
-    if title.is_empty() {
-        return None;
-    }
-    let mut playing = false;
-    let mut position = 0.0;
-    let mut duration = 0.0;
-    let mut sampled_at=None;
-    let mut event_time_ms=None;
-    let mut raw_position=None;
-    let mut playback_type=props.PlaybackType().ok().and_then(|kind|kind.Value().ok());
-    if let Ok(info) = session.GetPlaybackInfo() {
-        let info_type=info.PlaybackType().ok().and_then(|kind|kind.Value().ok());
-        if playback_type.is_none() || info_type.is_some_and(|kind|kind.0==2){playback_type=info_type;}
-        if let Ok(status) = info.PlaybackStatus() {
-            playing = status == windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-        }
-    }
-    if let Ok(tl) = session.GetTimelineProperties() {
-        event_time_ms=tl.LastUpdatedTime().ok().and_then(|at|at.UniversalTime.checked_sub(116444736000000000))
-            .filter(|at|*at>0).map(|at|at as u64/10000);
-        sampled_at=Some(std::time::Instant::now());
-        if let Ok(p) = tl.Position() {
-            position = p.Duration as f64 / 10_000_000.0;
-            raw_position=Some(position);
-        }
-        // SMTC 只在事件发生时更新 Position；播放中要按 LastUpdatedTime 外推到「现在」。
-        if playing {
-            if let Ok(at) = tl.LastUpdatedTime() {
-                let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
-                let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
-                let lag = (now - at.UniversalTime) as f64 / 10_000_000.0;
-                if (0.0..86_400.0).contains(&lag) {
-                    position += lag;
-                }
-            }
-        }
-        if let Ok(e) = tl.EndTime() {
-            duration = e.Duration as f64 / 10_000_000.0;
-        }
-    }
-    let source=media_text(session.SourceAppUserModelId())?;
-    let mut has_position=position>0.0 || duration>0.0 || event_time_ms.is_some();
-    if source.eq_ignore_ascii_case("cloudmusic.exe") && duration<=0.0 {
-        if let Some((current,total))=netease_timeline::timeline(playing) {
-            // 自动适配的版本只有进度，时长由网易云本机数据补齐。
-            position=current;if total>0.0{duration=total;}sampled_at=Some(std::time::Instant::now());has_position=true;
-        }
-    }
-    if source.to_ascii_lowercase().contains("kugou") {
-        let clock=&mut artwork.kugou_timeline;
-        let now=std::time::Instant::now();
-        let fresh=clock.begin(&title,&artist,event_time_ms,raw_position,duration,now);
-        if !fresh {duration=0.0;event_time_ms=None;}
-        has_position=fresh && duration>0.0 && raw_position.is_some_and(|p|
-            (0.0..=duration).contains(&p) && (p>0.0 || event_time_ms.is_some()));
-        if let Some((singer,total))=artwork.kugou.get(&title,&artist,duration<=0.0) {
-            artist=singer;
-            if duration<=0.0{duration=total;}
-        }
-        if has_position {
-            position=position.min(duration);
-            clock.position=Some(position);
-            clock.previous_track=None;
-        } else {
-            let accessible=match clock.accessible {
-                Some((at,reading)) if now.saturating_duration_since(at)<Duration::from_secs(if reading.is_some(){1}else{5})=>reading,
-                _=>{
-                    let reading=player_seek::kugou_progress(duration,None);
-                    clock.accessible=Some((now,reading));
-                    reading
-                }
-            };
-            if let Some((_,total))=accessible {duration=total;}
-            let reading=accessible.map(|(pos,_)|pos).or_else(||netease_timeline::kugou_position(playing))
-                .and_then(|pos|clock.fallback(pos,duration,now));
-            position=reading.unwrap_or(0.0);
-            has_position=reading.is_some();
-            sampled_at=reading.map(|_|std::time::Instant::now());
-        }
-    }
-    let mut album=media_text(props.AlbumTitle())?;
-    if apple_music::is_source(&source){
-        (artist,album)=apple_music::metadata(artist,album);
-    }
-    if !has_position{sampled_at=None;}
-    let playback_type=match playback_type.map(|kind|kind.0){Some(1)=>MediaKind::Music,Some(2)=>MediaKind::Video,_=>MediaKind::Unknown};
-    Some(NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None })
-}
-
-#[cfg(not(windows))]
+#[cfg(not(target_os = "macos"))]
 fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     None
+}
+
+/// macOS：用 AppleScript 读 Music / Spotify，再按歌名取封面。
+#[cfg(target_os = "macos")]
+fn query(artwork:&mut ArtworkCache) -> Option<NowPlaying> {
+    let raw=crate::macos::media::now_playing()?;
+    let sampled_at=Some(std::time::Instant::now());
+    let key=format!("{}|{}|{}|{}",raw.source,raw.title,raw.artist,raw.album);
+    let source=raw.source;
+    let title=raw.title.clone();
+    let image=artwork.poll(key,move || {
+        // 封面可能晚于歌名更新，读回后确认还是同一首。
+        let current=crate::macos::media::now_playing()?;
+        (current.title==title).then(||crate::macos::media::artwork_bytes(source)).flatten()
+    });
+    Some(NowPlaying {
+        title: raw.title,
+        artist: raw.artist,
+        album: raw.album,
+        source: raw.source.to_string(),
+        song_id: None,
+        playing: raw.playing,
+        position: raw.position,
+        sampled_at,
+        event_time_ms: None,
+        duration: raw.duration,
+        artwork: image,
+        playback_type: MediaKind::Music,
+        volume: None,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -686,172 +289,40 @@ impl ControlWorker {
     }
 }
 
-/// 控制当前媒体会话（播放/暂停、上一首、下一首）。
-#[cfg(windows)]
-pub fn control(cmd: Transport,source:&str) {
-    if let Transport::SetVolume(percent)=cmd {crate::music_volume::set_volume(source,percent);return;}
-    if let Transport::SetMute(muted)=cmd {crate::music_volume::set_mute(source,muted);return;}
-    if let Transport::Seek(seconds)=cmd {let _=seek(seconds,source);return;}
-    if source.eq_ignore_ascii_case("bodian_pc.exe"){let _=bodian::control(cmd);return;}
-    if source.eq_ignore_ascii_case("kwmusic.exe"){let _=kuwo::control(cmd);return;}
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
-    let _apartment=init_winrt();
-    let session=media_result(GlobalSystemMediaTransportControlsSessionManager::RequestAsync)
-        .and_then(|mgr|mgr.GetSessions().ok()).and_then(|sessions|sessions.into_iter().find(|session|session.SourceAppUserModelId().ok().is_some_and(|id|id.to_string()==source)));
-    let Some(session)=session else{
-        if source.eq_ignore_ascii_case("cloudmusic.exe"){netease_playback::control(cmd);}
-        return;
-    };
-    let _=media_result(||match cmd {
-        Transport::Toggle => session.TryTogglePlayPauseAsync(),
-        Transport::Next => session.TrySkipNextAsync(),
-        Transport::Prev => session.TrySkipPreviousAsync(),
-        Transport::Seek(secs) => session.TryChangePlaybackPositionAsync((secs.max(0.0) * 10_000_000.0) as i64),
-        Transport::SetVolume(_)|Transport::SetMute(_)=>unreachable!(),
-    });
-}
-
-#[cfg(not(windows))]
+#[cfg(not(target_os = "macos"))]
 pub fn control(_cmd: Transport,_source:&str) {}
 
-/// QQ 音乐自带的 `/seekto <秒>` 命令：由客户端的单实例通道转交给正在运行的 QQ 音乐，不依赖窗口和界面结构，
-/// 最小化时同样有效。22.82 起界面改由 QBCore 渲染、点击进度条的回退失效，系统跳转也只回报成功不实际跳转，
-/// 这是新版唯一可用的跳转方式（本机 22.82 实测）。只在 QQ 音乐已运行时调用其自身程序，不会启动新的客户端。
-/// 方案来自 cayww 的 PR #162。
-#[cfg(windows)]
-fn qq_seek_command(seconds:f64)->bool{
-    let Some(path)=player_process::pids_named("QQMusic.exe").into_iter().find_map(player_process::image_path) else{return false;};
-    let directory=std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf);
-    let mut command=std::process::Command::new(&path);
-    if let Some(directory)=directory {command.current_dir(directory);}
-    command.arg("/seekto").arg((seconds.max(0.0).round() as u64).to_string())
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn().is_ok()
+/// macOS：播放控制交给 AppleScript。
+#[cfg(target_os = "macos")]
+pub fn control(cmd: Transport,source:&str) {
+    match cmd {
+        Transport::Toggle => {crate::macos::media::toggle(source);}
+        Transport::Next => {crate::macos::media::next(source);}
+        Transport::Prev => {crate::macos::media::previous(source);}
+        Transport::Seek(seconds) => {crate::macos::media::seek(source,seconds);}
+        Transport::SetVolume(_)|Transport::SetMute(_) => {}
+    }
 }
 
-/// 跳转在工作线程执行；专用回退必须回读实际位置，避免播放器接口假成功。
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
+pub fn seek(_seconds:f64,_source:&str)->bool {false}
+
+/// macOS：跳转后回读播放位置，确认播放器确实跳过去了。
+#[cfg(target_os = "macos")]
 pub fn seek(seconds:f64,source:&str)->bool {
-    if !seconds.is_finite() || seconds<0.0{return false;}
-    static LOCK:Mutex<()>=Mutex::new(());
-    let Ok(_lock)=LOCK.lock()else{return false;};
-    if source.eq_ignore_ascii_case("kwmusic.exe"){return kuwo::seek(seconds);}
-    let kugou=matches!(source.to_ascii_lowercase().as_str(),"kugou"|"kugou.exe");
-    let _apartment=init_winrt();
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
-    let session=media_result(Manager::RequestAsync).and_then(|mgr|mgr.GetSessions().ok())
-        .and_then(|sessions|sessions.into_iter().find(|s|s.SourceAppUserModelId().ok().is_some_and(|id|id.to_string().eq_ignore_ascii_case(source))));
-    if apple_music::is_source(source){return session.as_ref().is_some_and(|session|seek_apple(session,source,seconds));}
-    let native=is_qqmusic(source);
-    let timeline=||->Option<(f64,f64)>{
-        let tl=session.as_ref()?.GetTimelineProperties().ok()?;
-        Some((tl.Position().ok()?.Duration as f64/10_000_000.0,tl.EndTime().ok()?.Duration as f64/10_000_000.0))
-    };
-    let duration=timeline().map(|(_,duration)|duration).unwrap_or(0.0);
-    let target=if duration>0.0{seconds.min(duration)}else{seconds};
-    let enabled=session.as_ref().and_then(|s|s.GetPlaybackInfo().ok()).and_then(|i|i.Controls().ok())
-        .and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false);
-    let paused_qq=native && session.as_ref().and_then(|s|s.GetPlaybackInfo().ok())
-        .and_then(|info|info.PlaybackStatus().ok()).is_some_and(|status|status!=windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-    let accepted=(!(native || kugou) || enabled) && session.as_ref().and_then(|s|media_result(||s.TryChangePlaybackPositionAsync((target*10_000_000.0)as i64)))==Some(true);
-    if kugou {
-        let arrived=|include_ui:bool| {
-            let start=std::time::Instant::now();
-            loop {
-                let reported=timeline().filter(|(_,total)|*total>0.0 && (duration<=0.0 || (*total-duration).abs()<1.5));
-                let elapsed=start.elapsed().as_secs_f64();
-                if reported.is_some_and(|(pos,_)|seek_arrived(pos,target,elapsed)) {return true;}
-                if include_ui && player_seek::kugou_progress(duration,None).is_some_and(|(pos,_)|seek_arrived(pos,target,elapsed)) {return true;}
-                if start.elapsed()>=Duration::from_millis(650) {return false;}
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        let outcome=if accepted && arrived(false) {Some("系统进度已确认")}
-            else if player_seek::kugou_progress(duration,Some(target)).is_some() && arrived(true) {Some("播放器滑块已确认")}
-            else if kugou_control::seek(target) {Some("播放器本机接口已受理")}
-            else {None};
-        music_log::state("酷狗跳转",outcome.unwrap_or("播放器未确认跳转"));
-        music_compat::set("KuGou.exe",music_compat::Item::Seek,if outcome.is_some(){music_compat::Support::Ok}
-            else{music_compat::Support::Unavailable("播放器未确认目标位置".into())});
-        return outcome.is_some();
-    }
-    if !native{return accepted;}
-    // 依次尝试：系统接口 → QQ 音乐自带的 /seekto 命令 → 点击界面进度条（旧版）。每一级都回读位置确认。
-    for stage in 0..3 {
-        match stage {
-            0=>{if !accepted{continue;}}
-            1=>{if !qq_seek_command(target){continue;}}
-            _=>{if !player_seek::seek(source,target,duration){return false;}}
-        }
-        let start=std::time::Instant::now();
-        let timeout=match stage {0=>Duration::from_millis(600),1=>Duration::from_secs(3),_=>Duration::from_secs(2)};
-        let mut pause_requested=false;
-        while start.elapsed()<timeout {
-            std::thread::sleep(Duration::from_millis(100));
-            if timeline().is_some_and(|(current,total)|(total-duration).abs()<1.5 && seek_arrived(current,target,start.elapsed().as_secs_f64())){
-                // QQ 的原生进度条会自动续播；确认续播事件后再恢复暂停，避免命令被覆盖。
-                if paused_qq && session.as_ref().and_then(|s|s.GetPlaybackInfo().ok()).and_then(|i|i.PlaybackStatus().ok())
-                    ==Some(windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing){
-                    if !pause_requested {
-                        if session.as_ref().and_then(|s|media_result(||s.TryTogglePlayPauseAsync()))!=Some(true){return false;}
-                        pause_requested=true;
-                    }
-                    continue;
-                }
-                return true;
-            }
+    if !seconds.is_finite() || seconds<0.0 {return false;}
+    if !crate::macos::media::seek(source,seconds) {return false;}
+    let started=std::time::Instant::now();
+    while started.elapsed()<Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(150));
+        if crate::macos::media::now_playing()
+            .is_some_and(|raw|seek_arrived(raw.position,seconds,started.elapsed().as_secs_f64()))
+        {
+            return true;
         }
     }
     false
 }
-
-#[cfg(windows)]
-fn seek_apple(session:&windows::Media::Control::GlobalSystemMediaTransportControlsSession,source:&str,seconds:f64)->bool{
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
-    let status=||session.GetPlaybackInfo().ok()?.PlaybackStatus().ok();
-    let Some(before)=status()else{return false;};let paused=before!=Status::Playing;
-    let Some(duration)=session.GetTimelineProperties().ok().and_then(|tl|tl.EndTime().ok()).map(|time|time.Duration as f64/10_000_000.0)else{return false;};
-    if duration<=0.0{return false;}let target=seconds.min(duration);
-    let wait=|timeout:Duration,ready:&dyn Fn()->bool|{
-        let start=std::time::Instant::now();
-        loop{if ready(){return true;}if start.elapsed()>=timeout{return false;}std::thread::sleep(Duration::from_millis(100));}
-    };
-    let success=(||{
-        // Apple Music 暂停时忽略滑块设置；跳转完成后恢复原来的暂停状态。
-        if paused && (media_result(||session.TryPlayAsync())!=Some(true) || !wait(Duration::from_secs(2),&||status()==Some(Status::Playing))){return false;}
-        for attempt in 0..2 {
-            if !player_seek::seek(source,target,duration){return false;}
-            let start=std::time::Instant::now();
-            let timeout=if attempt==0{Duration::from_millis(500)}else{Duration::from_secs(2)};
-            if wait(timeout,&||session.GetTimelineProperties().ok().is_some_and(|tl|{
-                tl.EndTime().ok().is_some_and(|total|(total.Duration as f64/10_000_000.0-duration).abs()<1.5)
-                    && tl.Position().ok().is_some_and(|position|seek_arrived(position.Duration as f64/10_000_000.0,target,start.elapsed().as_secs_f64()))
-            })){return true;}
-        }
-        false
-    })();
-    if paused {
-        let mut accepted=media_result(||session.TryPauseAsync())==Some(true);
-        let start=std::time::Instant::now();let mut paused_at=None;let mut seen_pause=false;let mut retried=false;
-        // 原生滑块可能稍后再次续播，连续确认暂停后才结束；只补发一次暂停。
-        while start.elapsed()<Duration::from_secs(3){
-            let current=status();
-            if current==Some(Status::Paused){
-                seen_pause=true;let since=paused_at.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed()>=Duration::from_millis(500){return success && accepted;}
-            }else{
-                paused_at=None;
-                if current==Some(Status::Playing) && seen_pause && !retried{accepted&=media_result(||session.TryPauseAsync())==Some(true);retried=true;}
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        return false;
-    }
-    success
-}
-
-#[cfg(not(windows))]
-pub fn seek(_seconds:f64,_source:&str)->bool {false}
 
 fn seek_arrived(current:f64,target:f64,elapsed:f64)->bool {
     current.is_finite() && target.is_finite() && current>=target-3.0 && current<=target+elapsed+3.0
@@ -866,67 +337,6 @@ fn seek_confirmation_rejects_unchanged_position_and_accepts_playback_advance(){
     assert!(!seek_arrived(f64::NAN,60.0,2.0));
 }
 
-#[cfg(windows)]
-struct MediaApartment(windows::Win32::System::Com::CO_MTA_USAGE_COOKIE);
-#[cfg(windows)]
-impl Drop for MediaApartment {fn drop(&mut self){let _=unsafe{windows::Win32::System::Com::CoDecrementMTAUsage(self.0)};}}
-#[cfg(windows)]
-fn try_init_winrt()->windows::core::Result<MediaApartment> {unsafe{windows::Win32::System::Com::CoIncrementMTAUsage()}.map(MediaApartment)}
-#[cfg(windows)]
-fn init_winrt()->Option<MediaApartment> {try_init_winrt().ok()}
-
-#[cfg(windows)]
-pub(crate) fn diagnostic_sessions() -> Result<Vec<serde_json::Value>, MediaQueryError> {
-    use windows::Media::{
-        Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status},
-        MediaPlaybackType as Kind,
-    };
-    let _apartment = try_init_winrt().map_err(|error| MediaQueryError::windows("CoIncrementMTAUsage", error))?;
-    let manager = media_result_in(&crate::resources::ASYNC, Manager::RequestAsync)
-        .map_err(|error| error.in_operation("RequestAsync"))?;
-    let sessions = manager.GetSessions().map_err(|error| MediaQueryError::windows("GetSessions", error))?;
-    let count = sessions.Size().map_err(|error| MediaQueryError::windows("GetSessions.Size", error))?;
-    (0..count).map(|index| {
-        let session = sessions.GetAt(index).map_err(|error| MediaQueryError::windows("GetSessions.GetAt", error))?;
-        let source = session.SourceAppUserModelId().ok().map(|id| id.to_string());
-        let playback = session.GetPlaybackInfo().ok();
-        let status = playback.as_ref().and_then(|info| info.PlaybackStatus().ok())
-            .map(|status| match status {
-                Status::Closed => "Closed",
-                Status::Opened => "Opened",
-                Status::Changing => "Changing",
-                Status::Stopped => "Stopped",
-                Status::Playing => "Playing",
-                Status::Paused => "Paused",
-                _ => "Unknown",
-            });
-        let kind = playback.and_then(|info| info.PlaybackType().ok())
-            .and_then(|kind| kind.Value().ok()).map(|kind| match kind {
-                Kind::Music => "Music",
-                Kind::Video => "Video",
-                Kind::Image => "Image",
-                _ => "Unknown",
-            });
-        let duration = session.GetTimelineProperties().ok()
-            .and_then(|timeline| timeline.EndTime().ok()).is_some_and(|end| end.Duration > 0);
-        let property_query = media_result_in(&crate::resources::ASYNC, || session.TryGetMediaPropertiesAsync());
-        let properties = property_query.as_ref().ok();
-        let mut row = serde_json::json!({
-            "Source": source, "Status": status, "Type": kind, "HasDuration": duration,
-            "HasTitle": properties.and_then(|p| p.Title().ok()).is_some_and(|s| !s.is_empty()),
-            "HasArtist": properties.and_then(|p| p.Artist().ok()).is_some_and(|s| !s.is_empty()),
-            "HasAlbum": properties.and_then(|p| p.AlbumTitle().ok()).is_some_and(|s| !s.is_empty()),
-            "HasThumbnail": properties.is_some_and(|p| p.Thumbnail().is_ok()),
-        });
-        if let Err(error) = property_query {
-            row["PropertiesQueryError"] = error.in_operation("TryGetMediaPropertiesAsync").json();
-        }
-        Ok(row)
-    }).collect()
-}
-
-#[cfg(not(windows))]
 fn init_winrt() {}
 
 // 音乐客户端可能重复上报同一播放位置，保留该位置首次采样的时间。
@@ -1092,45 +502,22 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
         let mut memory=MediaMemory::default();
         let mut selected_source=String::new();
         let mut volume=crate::music_volume::Reader::default();
-        #[cfg(windows)]
-        let mut netease=netease_playback::Reader::default();
-        #[cfg(windows)]
-        let mut bodian=bodian::Reader::default();
-        #[cfg(windows)]
-        let mut kuwo=kuwo::Reader::default();
-        #[cfg(windows)]
-        let mut cover_search=cover_search::CoverSearch::default();
-        #[cfg(windows)]
-        let mut gaps=music_gaps::Tracker::default();
         loop {
             if stopped.load(std::sync::atomic::Ordering::Acquire) || Arc::strong_count(&state)==1{break;}
             if !active.load(std::sync::atomic::Ordering::Relaxed){
                 artwork.clear(false);playback_clock=PlaybackClock::default();memory=MediaMemory::default();selected_source.clear();
-                #[cfg(windows)] {netease=netease_playback::Reader::default();bodian=bodian::Reader::default();kuwo=kuwo::Reader::default();}
                 if let Ok(mut current)=state.lock(){if !current.title.is_empty(){*current=NowPlaying::default();ctx.request_repaint();}}
                 std::thread::park_timeout(Duration::from_millis(250));continue;
             }
             let system=query(&mut artwork);
-            #[cfg(windows)]
-            let native=netease.poll().into_iter().chain(bodian.poll()).chain(kuwo.poll()).min_by_key(media_rank);
-            #[cfg(windows)]
-            let native_pending=netease.pending();
-            #[cfg(not(windows))]
             let native=None;
-            #[cfg(not(windows))]
             let native_pending=false;
             let mut np=choose_media_for_source(system,native,&selected_source,native_pending).unwrap_or_default();
             memory.update(&mut np,std::time::Instant::now());
             np.volume=volume.poll(&np.source);
             if !np.source.is_empty(){selected_source=np.source.clone();}
-            #[cfg(windows)]
-            netease.fill_artwork(&mut np);
             // 播放器没给封面（缺系统缩略图、电台 / FM 等模式）时按歌名在线找一张。
-            #[cfg(windows)]
-            if np.artwork.is_none(){np.artwork=cover_search.fill(&np,std::time::Instant::now());}
             playback_clock.update(&mut np);
-            #[cfg(windows)]
-            if let Some(line)=gaps.observe(&np,std::time::Instant::now()){music_gaps::record(&line,&np.source);}
             let idle=np.title.is_empty();
             if idle {
                 artwork.clear(true);
@@ -1144,9 +531,6 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
                 if changed{ctx.request_repaint();}
             }
             let wait=requested.load(std::sync::atomic::Ordering::Relaxed);
-            #[cfg(windows)]
-            let evented=artwork.events.as_ref().is_some_and(MediaEvents::active);
-            #[cfg(not(windows))]
             let evented=false;
             let wait=if evented{event_interval(wait,idle,&selected_source)}else if idle{idle_interval(wait)}else{wait};
             std::thread::park_timeout(Duration::from_millis(wait.into()));
@@ -1166,14 +550,6 @@ mod tests {
             assert!(media.is_music(),"{source} 应按音乐处理");
         }
         for source in ["Tencent.QQ","QQMusic.exe.bak","chrome.exe"] {assert!(!is_qqmusic(source),"{source}");}
-        #[cfg(windows)]
-        assert_eq!(music_log::player_exe("Tencent.QQMusic"),Some("QQMusic.exe"));
-    }
-    #[test]
-    #[cfg(windows)]
-    fn resource_media_metadata_cannot_feed_unbounded_text_to_the_renderer(){
-        assert!(media_text(Ok(windows::core::HSTRING::from("字".repeat(4097)))).is_none());
-        assert_eq!(media_text(Ok(windows::core::HSTRING::from("正常歌名"))).as_deref(),Some("正常歌名"));
     }
     /// 控制线程全进程只允许一个，用到它的测试需要串行。
     static CONTROL_TESTS:Mutex<()>=Mutex::new(());
@@ -1252,26 +628,6 @@ mod tests {
         let until=std::time::Instant::now()+Duration::from_secs(5);
         while crate::resources::POLLER.active()>0 && std::time::Instant::now()<until{std::thread::sleep(Duration::from_millis(10));}
         assert_eq!(crate::resources::POLLER.active(),0);assert!(state.lock().is_ok());
-    }
-    #[test]
-    #[cfg(windows)]
-    fn resource_full_async_budget_prevents_starting_another_operation(){
-        let permits:Vec<_>=(0..4).map(|_|crate::resources::ASYNC.acquire().unwrap()).collect();
-        assert!(media_result::<bool>(||panic!("配额耗尽时不能创建 WinRT 请求")).is_none());drop(permits);
-    }
-    #[test]
-    #[cfg(windows)]
-    fn diagnostic_media_async_error_keeps_the_operation_and_hresult() {
-        use windows::core::{Error, HRESULT};
-        static TEST_LANE: crate::resources::Lane = crate::resources::Lane::new("test-media-query", 1);
-        let result = media_result_in::<bool>(&TEST_LANE, || Err(Error::from_hresult(HRESULT(0x80070005u32 as i32))));
-        assert_eq!(result.unwrap_err().in_operation("RequestAsync").json(), serde_json::json!({
-            "Stage": "RequestAsync.Start", "Kind": "WindowsError", "HRESULT": "0x80070005"
-        }));
-        let retry = media_result_in::<bool>(&TEST_LANE, || panic!("退避期间不能发起请求"));
-        assert_eq!(retry.unwrap_err().in_operation("RequestAsync").json(), serde_json::json!({
-            "Stage": "RequestAsync.Start", "Kind": "RetryBackoff"
-        }));
     }
     #[test]
     fn resource_reconnections_cannot_accumulate_blocked_artwork_workers(){
@@ -1366,28 +722,6 @@ mod tests {
         assert_eq!(idle_interval(u32::MAX),2000);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn idle_cover_reset_preserves_media_events_until_sampling_stops(){
-        let mut cache=ArtworkCache{events:Some(MediaEvents::new()),key:"旧封面".into(),..Default::default()};
-        cache.clear(true);
-        assert!(cache.key.is_empty());
-        assert!(cache.events.is_some(),"空闲时要保留事件监听，才能唤醒采样线程");
-        cache.clear(false);
-        assert!(cache.events.is_none(),"停用采样时应注销事件监听");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn failed_event_registration_removes_preceding_tokens(){
-        let removed=std::cell::RefCell::new(Vec::new());
-        let register=|value|move ||Ok(EventToken{Value:value});
-        let remove=|token:EventToken|{removed.borrow_mut().push(token.Value);Ok(())};
-        let fail=||Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
-        assert!(register_media_events([(&register(1),&remove),(&register(2),&remove),(&fail,&remove)]).is_err());
-        assert_eq!(*removed.borrow(),[1,2]);
-    }
-
     #[test]
     fn event_mode_slows_only_sources_that_send_system_events(){
         let fast=POLL_FAST.as_millis() as u32;
@@ -1415,9 +749,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));assert!(state.lock().unwrap().title.is_empty());
         enabled.store(true,std::sync::atomic::Ordering::Relaxed);wait(true);
     }
-
-
-
 
     #[test]
     fn native_pause_and_loading_do_not_select_another_paused_player(){
@@ -1516,18 +847,6 @@ mod tests {
             assert!(media.is_music(),"{source} 缺少歌手时仍应显示歌曲");
             media.playback_type=MediaKind::Video;assert!(!media.is_music());
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn transient_system_failure_is_not_the_same_as_player_exit(){
-        let mut cache=ArtworkCache::default();let start=std::time::Instant::now();
-        let media=NowPlaying{title:"歌".into(),source:"QQMusic.exe".into(),playback_type:MediaKind::Music,..Default::default()};
-        cache.system_result(Ok(Some(media)),start);
-        assert_eq!(cache.system_result(Err(()),start+Duration::from_secs(1)).unwrap().title,"歌");
-        assert!(cache.system_result(Err(()),start+Duration::from_secs(3)).is_none());
-        cache.system_result(Ok(None),start+Duration::from_secs(3));
-        assert!(cache.system_result(Err(()),start+Duration::from_secs(4)).is_none());
     }
 
     #[test]
@@ -1672,355 +991,4 @@ mod tests {
         assert!(decode_artwork(b"invalid image").is_none());
     }
 
-    #[cfg(windows)]
-    #[test]
-    #[ignore="会连续切换当前播放器的四首歌曲，仅用于本机验收"]
-    fn live_rapid_track_changes(){
-        let state=shared();let _poller=spawn_poller(state.clone(),eframe::egui::Context::default());
-        std::thread::sleep(Duration::from_secs(2));
-        let first=state.lock().unwrap().clone();
-        assert!(first.is_music() && first.playing,"请先播放音乐");
-        let expected=std::env::var("DAOZAI_EXPECT_SOURCE").expect("请指定实测客户端").to_lowercase();
-        assert!(first.source.to_lowercase().contains(&expected),"正在播放的客户端不符：{}",first.source);
-        for _ in 0..4 {
-            control(Transport::Next,&first.source);
-            std::thread::sleep(Duration::from_millis(400));
-        }
-        let start=std::time::Instant::now();
-        let mut requested=String::new();
-        let mut result=None;
-        let mut fetched=None;
-        let mut observed=String::new();
-        let mut stable_since=std::time::Instant::now();
-        loop {
-            let media=state.lock().unwrap().clone();
-            let key=format!("{}|{}|{}|{:.0}|{:?}",media.source,media.title,media.artist,media.duration,media.song_id);
-            if observed!=key {observed=key.clone();stable_since=std::time::Instant::now();}
-            if media.source==first.source && media.title!=first.title && requested!=key && stable_since.elapsed()>Duration::from_secs(2) {
-                requested=key;
-                println!("取词：{} / {} 时长={:.0}",media.title,media.artist,media.duration);
-                fetched=None;
-                let (tx,rx)=std::sync::mpsc::channel();result=Some(rx);
-                let song=media.clone();
-                std::thread::spawn(move ||{let _=tx.send(crate::lyrics::fetch_for_source(&song.source,&song.title,&song.artist,song.duration,song.song_id));});
-            }
-            let native=crate::lyrics::read_native(&media.source,&media.title,&media.artist,media.duration);
-            if let Some(outcome)=result.as_ref().and_then(|rx|rx.try_recv().ok()) {
-                match outcome {Ok(lyrics)=>fetched=Some(lyrics),Err(error)=>println!("取词结果：{error:?}")}
-            }
-            let lyrics=native.or_else(||fetched.clone());
-            if media.source==first.source && media.title!=first.title && stable_since.elapsed()>Duration::from_secs(2) && media.artwork.is_some() && lyrics.as_ref().is_some_and(|l|l.synced) {
-                println!("连续切歌后 {:.2}s：客户端={} 歌曲={} 封面已就绪 歌词={}行",start.elapsed().as_secs_f64(),media.source,media.title,lyrics.unwrap().lines.len());
-                break;
-            }
-            assert!(start.elapsed()<Duration::from_secs(20),"切歌后未恢复：{} cover={}",media.title,media.artwork.is_some());
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="按指定来源发送一次播放控制，仅用于本机验收"]
-    fn live_client_transport(){
-        let source=std::env::var("DAOZAI_CONTROL_SOURCE").unwrap();
-        let cmd=match std::env::var("DAOZAI_CONTROL").unwrap().as_str(){"next"=>Transport::Next,"prev"=>Transport::Prev,"toggle"=>Transport::Toggle,_=>panic!("未知控制")};
-        control(cmd,&source);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="真实客户端进度跳转验收；结束后恢复位置，需要 DAOZAI_CONTROL_SOURCE"]
-    fn live_client_seek(){
-        use windows::Win32::{Foundation::POINT,UI::WindowsAndMessaging::{GetCursorPos,GetForegroundWindow}};
-        let _apartment=init_winrt();
-        let source=std::env::var("DAOZAI_CONTROL_SOURCE").unwrap();
-        let manager=media_result(windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync).unwrap();
-        let snapshot=||{
-            let mut rows=Vec::new();
-            for session in manager.GetSessions().unwrap(){
-                if let Some(media)=read_session(&session,&mut ArtworkCache::default()) {rows.push(media);}
-            }
-            if let Some(media)=netease_playback::Reader::default().poll(){rows.retain(|m|!m.source.eq_ignore_ascii_case("cloudmusic.exe"));rows.push(media);}
-            rows
-        };
-        let before=snapshot();
-        let first=before.iter().find(|m|m.source.eq_ignore_ascii_case(&source)).expect("请先打开指定播放器并载入歌曲");
-        println!("before {} position={:.2} playing={}",first.source,first.position,first.playing);
-        let start=std::time::Instant::now();
-        let foreground=unsafe{GetForegroundWindow()};let mut cursor=POINT::default();unsafe{GetCursorPos(&mut cursor).unwrap();}
-        let mut success=true;
-        for target in [first.duration*0.23,first.duration*0.67] {
-            let ok=seek(target,&source);
-            let after=snapshot();let current=after.iter().find(|m|m.source.eq_ignore_ascii_case(&source)).unwrap();
-            println!("{source} target={target:.2} actual={:.2} playing={} confirmed={ok}",current.position,current.playing);
-            success &= ok && current.title==first.title && current.playing==first.playing && (current.position-target).abs()<4.0;
-            for other in before.iter().filter(|m|!m.source.eq_ignore_ascii_case(&source)) {
-                let next=after.iter().find(|m|m.source==other.source).unwrap();
-                let expected=other.position+if other.playing{start.elapsed().as_secs_f64()}else{0.0};
-                success &= next.title==other.title && next.playing==other.playing && (next.position-expected).abs()<4.0;
-            }
-        }
-        let restore=(first.position+if first.playing{start.elapsed().as_secs_f64()}else{0.0}).min(first.duration-1.0);
-        let restored=seek(restore,&source);
-        let mut after_cursor=POINT::default();unsafe{GetCursorPos(&mut after_cursor).unwrap();}
-        println!("restore={restore:.2} confirmed={restored}; foreground_unchanged={} cursor_unchanged={}",unsafe{GetForegroundWindow()}==foreground,cursor==after_cursor);
-        assert!(success && restored,"实际进度、播放状态或其他客户端状态不符合预期");
-        assert_eq!(unsafe{GetForegroundWindow()},foreground,"跳转不能抢占前台");
-        assert_eq!(cursor,after_cursor,"跳转不能移动系统鼠标");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="需要网易云及其他播放器同时运行，验证控制不串台"]
-    fn live_netease_controls_are_isolated(){
-        let _apartment=init_winrt();
-        let snapshot=||{
-            let mgr=media_result(windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync).unwrap();
-            let mut rows=Vec::new();
-            for session in mgr.GetSessions().unwrap() {
-                let source=session.SourceAppUserModelId().unwrap().to_string();
-                if source.eq_ignore_ascii_case("cloudmusic.exe"){continue;}
-                let props=media_result(||session.TryGetMediaPropertiesAsync()).unwrap();
-                rows.push((source,props.Title().unwrap().to_string(),session.GetPlaybackInfo().unwrap().PlaybackStatus().unwrap().0));
-            }
-            rows.sort();rows
-        };
-        let mut reader=netease_playback::Reader::default();
-        for command in [Transport::Next,Transport::Prev,Transport::Toggle,Transport::Toggle] {
-            std::thread::sleep(Duration::from_millis(600));
-            let before=reader.poll().expect("请先打开网易云并载入歌曲");
-            let others=snapshot();
-            let foreground=unsafe {windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()};
-            control(command,"cloudmusic.exe");
-            let start=std::time::Instant::now();
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                assert_eq!(snapshot(),others,"网易云控制不能改变其他客户端的歌曲或播放状态");
-                assert!(start.elapsed()<Duration::from_secs(8),"网易云没有响应 {command:?}");
-                let Some(after)=reader.poll() else{continue;};
-                let changed=match command {Transport::Toggle=>after.playing!=before.playing,_=>after.song_id!=before.song_id};
-                if changed {println!("{command:?}：{} -> {}，playing={}，其他客户端未变化",before.title,after.title,after.playing);break;}
-            }
-            assert_eq!(unsafe {windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()},foreground,"后台控制不能抢占焦点");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="暂停指定客户端之外的系统媒体会话，隔离本机播放验收"]
-    fn live_pause_other_clients(){
-        let _apartment=init_winrt();
-        let keep=std::env::var("DAOZAI_CONTROL_SOURCE").unwrap();
-        let manager=media_result(windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync).unwrap();
-        for session in manager.GetSessions().unwrap() {
-            let source=session.SourceAppUserModelId().unwrap().to_string();
-            if source!=keep {
-                println!("暂停 {source}: {:?}",media_result(||session.TryPauseAsync()));
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="需要读取当前系统媒体会话"]
-    fn live_sessions_metadata(){
-        let _apartment=init_winrt();
-        let manager=windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().unwrap().get().unwrap();
-        for session in manager.GetSessions().unwrap() {
-            let props=session.TryGetMediaPropertiesAsync().unwrap().get().unwrap();
-            println!("source={} title={} artist={} type={:?} state={:?} duration={:?}",session.SourceAppUserModelId().unwrap(),props.Title().unwrap(),props.Artist().unwrap(),props.PlaybackType().ok().and_then(|kind|kind.Value().ok()),session.GetPlaybackInfo().unwrap().PlaybackStatus(),session.GetTimelineProperties().unwrap().EndTime());
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="只读验证当前酷狗歌曲的补全信息和进度"]
-    fn live_kugou_complete_timeline(){
-        let _apartment=init_winrt();let mut cache=ArtworkCache::default();
-        let start=std::time::Instant::now();
-        let first=query(&mut cache).expect("需要正在播放的酷狗会话");
-        println!("歌曲={} 歌手={} 曲长={} 进度={} 播放={} 读取耗时={:?}",first.title,first.artist,first.duration,first.position,first.playing,start.elapsed());
-        assert!(first.source.eq_ignore_ascii_case("kugou") && first.is_music());
-        assert!(first.duration>0.0 && first.position<=first.duration);
-        if let Ok(expected)=std::env::var("DAOZAI_EXPECT_DURATION"){assert!((first.duration-expected.parse::<f64>().unwrap()).abs()<1.0);}
-        std::thread::sleep(Duration::from_secs(3));
-        let next=query(&mut cache).unwrap();assert_eq!(next.title,first.title);
-        assert_eq!(next.duration,first.duration);
-        if first.playing && next.playing {assert!(next.position>first.position+1.0,"播放进度必须递增");}
-        else if !first.playing && !next.playing {assert!((next.position-first.position).abs()<0.2,"暂停不能继续计时");}
-        println!("三秒后：进度={} 播放={}",next.position,next.playing);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="验证酷狗实际前进、后退及跳转后歌词，需保持酷狗播放"]
-    fn live_kugou_seek_changes_actual_position(){
-        let _apartment=init_winrt();let mut cache=ArtworkCache::default();
-        let first=query(&mut cache).unwrap();assert_eq!(first.source,"kugou");
-        let foreground=unsafe{windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()};
-        for target in [15.0,42.0,6.0] {
-            control(Transport::Seek(target),&first.source);
-            let start=std::time::Instant::now();
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                let media=query(&mut cache).unwrap();
-                assert_eq!(media.title,first.title);
-                if (media.position-target).abs()<2.5 {
-                    let lyrics=crate::lyrics::read_native(&media.source,&media.title,&media.artist,media.duration).unwrap();
-                    assert!(lyrics.synced);println!("跳转 {target:.0}s，实际 {:.2}s，歌词 {} 行",media.position,lyrics.lines.len());break;
-                }
-                assert!(start.elapsed()<Duration::from_secs(4),"酷狗未执行跳转：目标={target}，实际={}",media.position);
-            }
-            assert_eq!(unsafe{windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()},foreground,"跳转不应抢占前台");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="将当前酷狗歌曲跳至尾声，验证真实单曲循环后仍有原生歌词"]
-    fn live_kugou_repeat_retains_lyrics(){
-        let _apartment=init_winrt();let mut cache=ArtworkCache::default();
-        let first=query(&mut cache).unwrap();assert_eq!(first.source,"kugou");assert!(first.playing && first.duration>5.0);
-        assert!(crate::lyrics::read_native(&first.source,&first.title,&first.artist,first.duration).is_some());
-        control(Transport::Seek(first.duration-3.0),&first.source);
-        std::thread::sleep(Duration::from_millis(500));
-        let mut previous=query(&mut cache).unwrap().position;
-        println!("尾声：{} / {}，进度={previous}，曲长={}",first.title,first.artist,first.duration);
-        if previous<=first.duration-5.0{println!("酷狗未接受跳转，等待歌曲自然循环");}
-        let start=std::time::Instant::now();let mut wrapped=None;
-        loop {
-            std::thread::sleep(Duration::from_millis(250));
-            let media=query(&mut cache).unwrap();
-            assert_eq!((&media.title,&media.artist),(&first.title,&first.artist),"循环前后歌曲身份必须一致");
-            assert_eq!(media.duration,first.duration);
-            let lyrics=crate::lyrics::read_native(&media.source,&media.title,&media.artist,media.duration).expect("循环前后原生歌词不能消失");
-            if media.position+1.0<previous {wrapped=Some(std::time::Instant::now());println!("已循环到开头：进度={}",media.position);}
-            if wrapped.is_some_and(|at|at.elapsed()>Duration::from_secs(8)) {
-                println!("第二遍：进度={}，歌词={}行，当前={:?}",media.position,lyrics.lines.len(),lyrics.index_at(media.position as f32).map(|i|&lyrics.lines[i].text));break;
-            }
-            previous=media.position;assert!(start.elapsed().as_secs_f64()<first.duration+30.0,"未观察到单曲循环");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="需要指定 DAOZAI_EXPECT_SOURCE，并在本机播放该客户端的音乐"]
-    fn live_music_client_cover_lyrics_and_progress(){
-        let expected=std::env::var("DAOZAI_EXPECT_SOURCE").expect("请指定实测客户端").to_lowercase();
-        let state=shared();let _poller=spawn_poller(state.clone(),eframe::egui::Context::default());
-        let start=std::time::Instant::now();
-        let first=loop{
-            let media=state.lock().unwrap().clone();
-            if media.source.to_lowercase().contains(&expected) && media.playing && media.artwork.is_some(){break media;}
-            assert!(start.elapsed()<Duration::from_secs(15),"客户端未就绪：source={} title={} playing={} cover={}",media.source,media.title,media.playing,media.artwork.is_some());
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        let position=|media:&NowPlaying|media.position+if media.playing{media.sampled_at.map_or(0.0,|at|at.elapsed().as_secs_f64())}else{0.0};
-        let before=position(&first);
-        let lyrics=crate::lyrics::fetch_for_source(&first.source,&first.title,&first.artist,first.duration,first.song_id).expect("未取得歌词");
-        assert!(lyrics.synced && !lyrics.lines.is_empty(),"未取得同步歌词");
-        std::thread::sleep(Duration::from_secs(4));
-        let next=state.lock().unwrap().clone();let after=position(&next);
-        assert_eq!((&next.source,&next.title),(&first.source,&first.title),"采样期间切歌，请重新实测");
-        assert!(next.playing && after>before+2.0,"播放进度没有推进：{before:.2} -> {after:.2}");
-        let cover=next.artwork.expect("播放中封面消失");
-        println!("客户端={} 歌曲={} 歌手={} 封面={}x{} 歌词={}行 进度={before:.2}->{after:.2} 歌词行={:?}->{:?}",
-            first.source,first.title,first.artist,cover.size[0],cover.size[1],lyrics.lines.len(),lyrics.index_at(before as f32),lyrics.index_at(after as f32));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="验证指定实际客户端的切歌、暂停和恢复，不依赖在线歌词服务"]
-    fn live_playback_switch_pause_progress(){
-        let expected=std::env::var("DAOZAI_EXPECT_SOURCE").unwrap().to_lowercase();
-        let state=shared();let _poller=spawn_poller(state.clone(),eframe::egui::Context::default());
-        let wait=|predicate:&dyn Fn(&NowPlaying)->bool|{
-            let start=std::time::Instant::now();loop {
-                let media=state.lock().unwrap().clone();
-                if media.source.to_lowercase().contains(&expected) && predicate(&media){break media;}
-                assert!(start.elapsed()<Duration::from_secs(15),"客户端状态没有就绪：{} / {} playing={}",media.source,media.title,media.playing);
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        let first=wait(&|m|m.is_music() && m.playing && m.artwork.is_some());
-        control(Transport::Next,&first.source);
-        let next=wait(&|m|m.title!=first.title && m.playing && m.artwork.is_some());
-        control(Transport::Toggle,&next.source);let paused=wait(&|m|!m.playing);
-        std::thread::sleep(Duration::from_millis(700));assert!(!state.lock().unwrap().playing);
-        control(Transport::Toggle,&paused.source);let playing=wait(&|m|m.playing);
-        let position=|m:&NowPlaying|m.position+m.sampled_at.map_or(0.0,|at|at.elapsed().as_secs_f64());
-        let before=position(&playing);std::thread::sleep(Duration::from_secs(3));let after=state.lock().unwrap().clone();
-        assert_eq!(after.title,playing.title);assert!(position(&after)>before+1.0);
-        println!("客户端={} 切歌={} -> {} 暂停/恢复通过，进度={} -> {}，曲长={}",first.source,first.title,next.title,playing.position,after.position,after.duration);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore="需要当前系统有提供封面的媒体会话"]
-    fn live_current_session_artwork(){
-        let _apartment=init_winrt();
-        let mut cache=ArtworkCache::default();
-        let start=std::time::Instant::now();
-        let np=loop {
-            let np=query(&mut cache).expect("当前没有媒体会话");
-            if np.artwork.is_some(){break np;}
-            assert!(start.elapsed()<Duration::from_secs(10),"当前媒体会话没有可读封面");
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        println!("当前媒体：{} / {}；来源 {}；类型 {:?}",np.title,np.artist,np.source,np.kind());
-        let cover=np.artwork.expect("当前媒体会话没有可读封面");
-        println!("系统封面尺寸：{}×{}",cover.size[0],cover.size[1]);
-        if let Ok(path)=std::env::var("DAOZAI_ARTWORK_PROBE") {
-            let pixels:Vec<u8>=cover.pixels.iter().flat_map(|p|p.to_srgba_unmultiplied()).collect();
-            image::save_buffer(path,&pixels,cover.size[0] as u32,cover.size[1] as u32,image::ColorType::Rgba8).unwrap();
-        }
-    }
-}
-
-#[cfg(all(test,windows))]
-mod read_cost {
-    use super::*;
-    #[test]
-    #[ignore="本机实测：每一类读取在真实环境下每轮花多少时间（只读，不改播放状态）"]
-    fn live_read_cost_per_poll(){
-        let _apartment=init_winrt();
-        let mut artwork=ArtworkCache::default();
-        let mut netease=netease_playback::Reader::default();let mut bodian=bodian::Reader::default();let mut kuwo=kuwo::Reader::default();
-        let mut cost=[std::time::Duration::ZERO;4];let rounds=40;
-        let mut last=None;
-        for _ in 0..rounds {
-            let t=std::time::Instant::now();last=query(&mut artwork);cost[0]+=t.elapsed();
-            let t=std::time::Instant::now();let _=netease.poll();cost[1]+=t.elapsed();
-            let t=std::time::Instant::now();let _=bodian.poll();cost[2]+=t.elapsed();
-            let t=std::time::Instant::now();let _=kuwo.poll();cost[3]+=t.elapsed();
-            std::thread::sleep(POLL_FAST);
-        }
-        let media=last.unwrap_or_default();
-        println!("当前：{} · {} 时长{:.1}",media.source,media.title,media.duration);
-        for (name,total) in ["系统会话(含酷狗/网易云补全)","网易云日志","波点","酷我"].iter().zip(cost){println!("{name}: 平均 {:?}/轮",total/rounds);}
-    }
-}
-#[cfg(all(test,windows))]
-#[test]
-#[ignore="本机实测：一次进程快照、一次波点/酷我发现各要多久"]
-fn live_discovery_cost(){
-    let t=std::time::Instant::now();for _ in 0..20{let _=player_process::pids_named("bodian_pc.exe");}println!("进程快照: {:?}/次",t.elapsed()/20);
-    let t=std::time::Instant::now();let n=netease_timeline::kugou_position(true);println!("酷狗进度(含首次发现): {:?} {:?}",t.elapsed(),n);
-    let t=std::time::Instant::now();for _ in 0..20{let _=netease_timeline::kugou_position(true);}println!("酷狗进度: {:?}/次",t.elapsed()/20);
-    let mut cache=kugou_metadata::Cache::default();
-    let t=std::time::Instant::now();for _ in 0..20{let _=cache.get("x","y",false);}println!("酷狗窗口核对: {:?}/次",t.elapsed()/20);
-}
-#[cfg(all(test,windows))]
-#[test]
-#[ignore="本机实测：同时打印系统会话与各播放器本机读取的结果，以及最终选中的那一路"]
-fn live_media_sources(){
-    let _apartment=init_winrt();
-    let mut artwork=ArtworkCache::default();let mut bodian=bodian::Reader::default();
-    for _ in 0..3 {
-        let system=query(&mut artwork);let native=bodian.poll();
-        let show=|m:&Option<NowPlaying>|m.as_ref().map_or("无".into(),|m|format!("{} · {} - {} ID={:?} 播放{} 类型{:?}",m.source,m.title,m.artist,m.song_id,m.playing,m.playback_type));
-        println!("系统会话：{}",show(&system));println!("波点本机：{}",show(&native));
-        println!("最终选中：{}",show(&choose_media(system.clone(),native.clone())));
-        std::thread::sleep(Duration::from_millis(800));
-    }
 }

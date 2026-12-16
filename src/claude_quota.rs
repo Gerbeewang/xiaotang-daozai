@@ -9,16 +9,13 @@ mod desktop_cache;
 
 const HISTORY:&str="plan-usage-history.json";
 const CODE_USAGE:&str="daozai-usage.json";
-const COLLECTOR:&str="daozai-statusline.ps1";
+const COLLECTOR:&str="daozai-statusline.pl";
 pub(super) struct Profile {pub slot:String,pub label:String}
 
 pub(super) fn paths(roaming:&Path,local:&Path)->Vec<PathBuf>{
     let mut paths=vec![roaming.join("Claude/config.json"),local.join("Claude/config.json")];
     if let Ok(entries)=fs::read_dir(local.join("Claude-Data")){
         for entry in entries.flatten(){if entry.file_name().to_string_lossy().to_ascii_lowercase().starts_with("claude_"){paths.push(entry.path().join("config.json"));}}
-    }
-    if let Ok(entries)=fs::read_dir(local.join("Packages")){
-        for entry in entries.flatten(){if entry.file_name().to_string_lossy().to_ascii_lowercase().starts_with("claude_"){paths.push(entry.path().join("LocalCache/Roaming/Claude/config.json"));}}
     }
     paths.retain(|p|p.is_file());paths.sort();paths.dedup();paths
 }
@@ -112,18 +109,25 @@ pub(super) fn fetch(account:&Account)->Result<Snapshot,String>{
     snapshot.windows.sort_by_key(|w|w.seconds);Ok(snapshot)
 }
 pub(super) fn code_path()->PathBuf{
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s|!s.is_empty()).map(PathBuf::from).unwrap_or_else(||std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default().join(".claude")).join(CODE_USAGE)
+    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s|!s.is_empty()).map(PathBuf::from).unwrap_or_else(||std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude")).join(CODE_USAGE)
 }
 pub(super) fn install_code_collector(path:&Path)->Result<(),String>{
     code_identity(path)?;let dir=path.parent().ok_or("未找到 Claude Code 目录")?;let settings_path=dir.join("settings.json");
     let mut settings=if settings_path.is_file(){read_json(&settings_path)?}else{json!({})};
     if !settings.is_object(){return Err("Claude Code 的 settings.json 顶层必须是 JSON 对象，请修正后重试".into());}
-    let script=dir.join(COLLECTOR);let command=format!("powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\"",script.to_string_lossy().replace('\\',"/"));
+    if !Path::new("/usr/bin/perl").is_file() { return Err("系统未安装 Perl，无法启用本地额度采集".into()); }
+    let script=std::path::absolute(dir.join(COLLECTOR)).map_err(|_|"无法确定 Claude Code 目录")?;
+    // Claude Code 从不同项目目录调用 shell。绝对路径外加单引号，路径中的单引号单独转义。
+    let quoted=script.to_str().ok_or("Claude Code 目录不是有效的 UTF-8 路径")?.replace('\'', "'\\''");
+    let command=format!("/usr/bin/perl '{quoted}'");
     if !settings["statusLine"].is_null()&&settings["statusLine"]["command"].as_str()!=Some(command.as_str()){
         return Err("Claude Code 已有状态栏配置，已保留；可选择现有脚本导出的本地用量 JSON".into());
     }
     let needs_status_line=settings["statusLine"].is_null();
-    let script_content=format!("\u{feff}{}",include_str!("../scripts/claude-statusline.ps1"));
+    let script_content=include_str!("../scripts/claude-statusline.pl");
+    if needs_status_line && script.exists() && fs::read(&script).as_deref().ok()!=Some(script_content.as_bytes()) {
+        return Err("采集脚本路径已有其他文件，已保留原文件".into());
+    }
     crate::model::atomic_write(&script,script_content.as_bytes()).map_err(|_|"无法保存 Claude 本地采集脚本".to_string())?;
     if !needs_status_line{return Ok(());}
     settings["statusLine"]=json!({"type":"command","command":command});
@@ -136,7 +140,8 @@ mod tests {
     #[test]
     #[ignore="按需验证已打开的 Claude 桌面版本地记录，不发送网络请求"]
     fn local_claude_desktop_probe(){
-        let roaming=std::env::var_os("APPDATA").map(PathBuf::from).unwrap();let local=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap();let mut count=0;
+        let library=PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library");
+        let roaming=library.join("Application Support");let local=library.join("Caches");let mut count=0;
         for path in paths(&roaming,&local){
             let Ok(profiles)=profiles(&path)else{continue;};let before=fs::read(&path).unwrap();let history=fs::read(path.with_file_name(HISTORY)).unwrap();
             for profile in profiles{let a=account(path.clone(),profile.slot);let start=std::time::Instant::now();let snapshot=super::super::fetch(&ureq::Agent::new(),&a).unwrap();println!("desktop_local_windows={:?};record_at={};elapsed_ms={}",snapshot.windows.iter().map(|w|(&w.label,w.remaining,w.reset)).collect::<Vec<_>>(),snapshot.at,start.elapsed().as_millis());count+=1;}
@@ -155,7 +160,18 @@ mod tests {
             assert_eq!(fs::read(&account.source).unwrap(),identity);assert_eq!(fs::read(history_path).unwrap(),history);count+=1;
         }assert!(count>0,"尚无已绑定的 Claude 桌面版账号");
     }
-    fn dir()->PathBuf{let p=std::env::temp_dir().join(format!("daozai-local-claude-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir_all(&p).unwrap();p}
+    fn dir()->PathBuf {
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        loop {
+            let path=std::env::temp_dir().join(format!("daozai-local-claude-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+            match fs::create_dir(&path) {
+                Ok(()) => return path,
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("创建模拟目录失败：{e}"),
+            }
+        }
+    }
     fn earlier_login(path:&Path){
         let stamp=std::time::SystemTime::now()-std::time::Duration::from_secs(300);
         fs::File::options().write(true).open(path).unwrap().set_modified(stamp).unwrap();
@@ -266,15 +282,47 @@ mod tests {
         let customized=customized.to_string();fs::write(&settings_path,&customized).unwrap();install_code_collector(&path).unwrap();assert_eq!(fs::read_to_string(&settings_path).unwrap(),customized);
         let custom=json!({"statusLine":{"type":"command","command":"my-existing-statusline"},"padding":2}).to_string();fs::write(&settings_path,&custom).unwrap();assert!(install_code_collector(&path).is_err());assert_eq!(fs::read_to_string(&settings_path).unwrap(),custom);let _=fs::remove_dir_all(dir);
     }
-    #[cfg(windows)]
+    #[test]
+    fn local_collector_preserves_an_unrelated_script_at_the_same_path(){
+        let root=dir();
+        let path=code_fixture(&root);
+        let script=root.join(COLLECTOR);
+        fs::write(&script,"# user's status line").unwrap();
+        assert!(install_code_collector(&path).is_err());
+        assert!(!root.join("settings.json").exists());
+        assert_eq!(fs::read_to_string(script).unwrap(),"# user's status line");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn local_statusline_collector_saves_only_quota_fields(){
-        use std::{io::Write,process::{Command,Stdio}};use std::os::windows::process::CommandExt;
-        let dir=dir();let path=code_fixture(&dir);install_code_collector(&path).unwrap();
-        let mut child=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"]).arg(dir.join(COLLECTOR)).creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-        let input=json!({"model":{"display_name":"Claude"},"transcript_path":"private-chat-path","messages":["private-chat-content"],"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":chrono::Utc::now().timestamp()+1000}}});
-        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();let output=child.wait_with_output().unwrap();assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-        let raw=fs::read_to_string(&path).unwrap();assert!(!raw.contains("private-chat"));let data=read_json(&path).unwrap();assert_eq!(data["account"],"code-user");assert_eq!(data["rate_limits"]["five_hour"]["used_percentage"],12.5);assert!(fetch(&account(path.clone(),code_slot(&path).unwrap())).is_ok());let _=fs::remove_dir_all(dir);
+        use std::{io::Write,process::{Command,Stdio}};
+        let root=dir();
+        let dir=root.join("中文 ' \" $HOME $(echo test)").join(".claude");
+        fs::create_dir_all(&dir).unwrap();
+        let path=code_fixture(&dir);
+        fs::rename(dir.join(".claude.json"),dir.with_extension("json")).unwrap();
+        install_code_collector(&path).unwrap();
+        let settings=read_json(&dir.join("settings.json")).unwrap();
+        let command=settings["statusLine"]["command"].as_str().unwrap();
+        let run=|input:Value| {
+            let mut child=Command::new("/bin/sh").arg("-c").arg(command).env_clear().env("HOME",&root)
+                .current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+            let output=child.wait_with_output().unwrap();
+            assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let reset=chrono::Utc::now().timestamp()+1000;
+        let output=run(json!({"model":{"display_name":"Claude"},"transcript_path":"private-chat-path","messages":["private-chat-content"],
+            "rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":reset},"seven_day":{"used_percentage":0,"resets_at":"private-chat-reset"}}}));
+        assert_eq!(output.trim(),"Claude | 5h: 12.5% | 7d: 0%");
+        let data=read_json(&path).unwrap();
+        assert_eq!(data,json!({"version":1,"account":"code-user","organization":"code-org","at":data["at"],
+            "rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":reset},"seven_day":{"used_percentage":0}}}));
+        assert!(fetch(&account(path.clone(),code_slot(&path).unwrap())).is_ok());
+        run(json!({"rate_limits":{"five_hour":{"used_percentage":true},"seven_day":{"used_percentage":"42"}}}));
+        assert_eq!(read_json(&path).unwrap(),data);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn local_desktop_history_works_without_a_login_token_and_keeps_the_record_time(){

@@ -135,19 +135,7 @@ fn field<'a>(authorization: &'a str, name: &str) -> &'a str {
 fn verify_digest(request: &Request, nonce: &str, algorithm: &str) {
     let hash = |input: &str| {
         let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
-        #[cfg(windows)]
-        let mut md5 = [0; 16];
         let bytes = match algorithm {
-            #[cfg(windows)]
-            "MD5" => {
-                use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_MD5_ALG_HANDLE};
-                assert_eq!(
-                    unsafe { BCryptHash(BCRYPT_MD5_ALG_HANDLE, None, input.as_bytes(), &mut md5) }
-                        .0,
-                    0
-                );
-                md5.as_slice()
-            }
             "SHA-256" => digest.as_ref(),
             _ => unreachable!(),
         };
@@ -220,49 +208,6 @@ fn basic_calendar_keeps_directory_fallback_and_reports_resource_permissions() {
         }
         assert_eq!(count, 3);
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn wps_digest_discovers_calendar_and_reads_events() {
-    const PRINCIPAL: &str = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/caldav/principals/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/caldav/principals/account/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
-    const HOME: &str = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/caldav/principals/account/</d:href><d:propstat><d:prop><c:calendar-home-set><d:href>/caldav/calendar/account/</d:href></c:calendar-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
-    const CALENDAR: &str = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/caldav/calendar/account/r/work/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
-    const EVENT: &str = "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/caldav/calendar/account/r/work/1.ics</d:href><c:calendar-data>BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:digest-event\nDTSTART:20261112T040000Z\nSUMMARY:工作日程\nEND:VEVENT\nEND:VCALENDAR</c:calendar-data></d:response></d:multistatus>";
-    let mut signed_paths = Vec::new();
-    let (result, _) = with_server(
-        move |request| {
-            if request.target == "/.well-known/caldav" {
-                assert_eq!(signed_paths, ["/"]);
-                return Reply(301, "Location: /caldav/principals/\r\n".into(), "");
-            }
-            if !request.has_digest() {
-                return challenge("MD5", "wps-nonce", false);
-            }
-            verify_digest(&request, "wps-nonce", "MD5");
-            signed_paths.push(request.target.clone());
-            let (code, body) = match (request.method.as_str(), request.target.as_str()) {
-                ("PROPFIND", "/") => return challenge("MD5", "root-not-a-collection", false),
-                ("PROPFIND", "/caldav/principals/") => (207, PRINCIPAL),
-                ("PROPFIND", "/caldav/principals/account/") => (207, HOME),
-                ("PROPFIND", "/caldav/calendar/account/") => (207, CALENDAR),
-                ("REPORT", "/caldav/calendar/account/r/work/") => (207, EVENT),
-                _ => panic!("意外的 CalDAV 请求：{} {}", request.method, request.target),
-            };
-            Reply(code, String::new(), body)
-        },
-        |cfg| fetch_month(&cfg, PASSWORD, "2026-11-01".parse().unwrap()),
-    );
-    let result = result.unwrap();
-    assert!(result.href.ends_with("/caldav/calendar/account/r/work/"));
-    assert_eq!(
-        result
-            .events
-            .iter()
-            .map(|event| event.uid.as_str())
-            .collect::<Vec<_>>(),
-        ["digest-event"]
-    );
 }
 
 #[test]

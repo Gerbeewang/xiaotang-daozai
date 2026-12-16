@@ -3,7 +3,7 @@
 //! `PROPFIND` 找日历（uuid），`REPORT calendar-query` 分别查询提醒窗口与所选月份，
 //! CalDAV 支持 Basic 和 Digest 认证。企业微信使用 FolderSync / Sync，并复用 VEVENT 解析。
 //!
-//! 硬约束：只读；凭据只进 Windows 凭据管理器（`keyring`，和邮件同一套库），
+//! macOS 版本未启用在线同步，不保存登录凭据。
 //! 配置文件里只有平台、用户名、日历地址；不落盘正文、不进日志。
 
 mod digest;
@@ -333,54 +333,18 @@ pub fn forget_config() -> Result<(), String> {
 
 // ---------------------------------------------------------------- 凭据
 
-#[cfg(windows)]
-pub mod secrets {
-    /// 凭据只进 Windows 凭据管理器；键是「平台:用户名」，值是密码。
-    pub fn save(cfg: &super::Config, password: &str) -> Result<(), String> {
-        save_for(super::SERVICE, cfg, password)
-    }
-    pub(super) fn save_for(service: &str, cfg: &super::Config, password: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(service, &name(cfg))
-            .map_err(|e| crate::tr!("凭据管理器不可用：{e}", "Credential Manager unavailable: {e}";))?;
-        entry.set_password(password).map_err(|e| crate::tr!("保存密码失败：{e}", "Could not save the password: {e}";))
-    }
-
-    pub fn load(cfg: &super::Config) -> Result<String, String> {
-        load_for(super::SERVICE, cfg)
-    }
-    pub(super) fn load_for(service: &str, cfg: &super::Config) -> Result<String, String> {
-        let entry = keyring::Entry::new(service, &name(cfg))
-            .map_err(|e| crate::tr!("凭据管理器不可用：{e}", "Credential Manager unavailable: {e}";))?;
-        entry.get_password().map_err(|_| crate::tr!("没有保存密码", "No saved password").to_string())
-    }
-
-    pub fn delete(cfg: &super::Config) {
-        delete_for(super::SERVICE, cfg);
-    }
-    pub(super) fn delete_for(service: &str, cfg: &super::Config) {
-        if let Ok(entry) = keyring::Entry::new(service, &name(cfg)) {
-            let _ = entry.delete_credential();
-        }
-    }
-
-    fn name(cfg: &super::Config) -> String {
-        format!("{}:{}", cfg.provider.key(), cfg.username.trim().to_ascii_lowercase())
-    }
-}
-
-#[cfg(not(windows))]
 pub mod secrets {
     pub fn save(cfg: &super::Config, password: &str) -> Result<(), String> {
         save_for(super::SERVICE, cfg, password)
     }
     pub(super) fn save_for(_service: &str, _cfg: &super::Config, _password: &str) -> Result<(), String> {
-        Err(crate::tr!("仅 Windows 支持凭据管理器", "Credential Manager is available on Windows").into())
+        Err(crate::tr!("当前版本不支持保存日历凭据", "Calendar credential storage is unavailable in this version").into())
     }
     pub fn load(cfg: &super::Config) -> Result<String, String> {
         load_for(super::SERVICE, cfg)
     }
     pub(super) fn load_for(_service: &str, _cfg: &super::Config) -> Result<String, String> {
-        Err(crate::tr!("仅 Windows 支持凭据管理器", "Credential Manager is available on Windows").into())
+        Err(crate::tr!("当前版本不支持保存日历凭据", "Calendar credential storage is unavailable in this version").into())
     }
     pub fn delete(cfg: &super::Config) {
         delete_for(super::SERVICE, cfg);
@@ -531,7 +495,7 @@ enum TransportIssue { Untrusted, Validity, Name, Revoked, Certificate, Tls, Time
 impl TransportIssue {
     fn details(self) -> (&'static str, &'static str) {
         match self {
-            Self::Untrusted => ("certificate_untrusted", crate::tr!("日历服务器证书不受信任，请先在 Windows 中信任服务器证书或其颁发机构", "The calendar server certificate is untrusted. Check certificate trust in Windows.")),
+            Self::Untrusted => ("certificate_untrusted", crate::tr!("日历服务器证书不受信任，请检查服务器地址和证书。", "The calendar server certificate is untrusted. Check the address and certificate.")),
             Self::Validity => ("certificate_validity", crate::tr!("日历服务器证书不在有效期内，请检查系统时间或联系管理员更新证书", "The calendar certificate is outside its validity period. Check the system clock or contact your administrator.")),
             Self::Name => ("certificate_name", crate::tr!("日历服务器证书与服务器地址不匹配，请使用证书对应的域名或联系管理员更新证书", "The calendar certificate does not match the server address. Check the address or contact your administrator.")),
             Self::Revoked => ("certificate_revoked", crate::tr!("日历服务器证书已被吊销，请联系管理员更新证书", "The calendar certificate was revoked. Contact your administrator.")),
@@ -546,21 +510,6 @@ impl TransportIssue {
     }
 }
 
-#[cfg(windows)]
-fn windows_transport_issue(code: u32) -> Option<TransportIssue> {
-    Some(match code {
-        0x800b0109 | 0x800b010a | 0x80090325 => TransportIssue::Untrusted,
-        0x800b0101 | 0x80090328 => TransportIssue::Validity,
-        0x800b010f | 0x80090322 => TransportIssue::Name,
-        0x800b010c | 0x80092010 => TransportIssue::Revoked,
-        0x800b0100..=0x800b0114 => TransportIssue::Certificate,
-        10060 => TransportIssue::Timeout,
-        10061 => TransportIssue::Refused,
-        11001 | 11004 => TransportIssue::Dns,
-        _ => return None,
-    })
-}
-
 fn transport_issue(mut error: &(dyn std::error::Error + 'static)) -> TransportIssue {
     let mut issue = TransportIssue::Network;
     loop {
@@ -573,8 +522,6 @@ fn transport_issue(mut error: &(dyn std::error::Error + 'static)) -> TransportIs
             }
         }
         if let Some(io) = error.downcast_ref::<std::io::Error>() {
-            #[cfg(windows)]
-            if let Some(issue) = io.raw_os_error().and_then(|code| windows_transport_issue(code as u32)) { return issue; }
             match io.kind() {
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => return TransportIssue::Timeout,
                 std::io::ErrorKind::ConnectionRefused => return TransportIssue::Refused,
@@ -582,14 +529,6 @@ fn transport_issue(mut error: &(dyn std::error::Error + 'static)) -> TransportIs
             }
             // io::Error 的 source() 可能跳过内层错误本身，优先保留其具体类型。
             if let Some(inner) = io.get_ref() { error = inner; continue; }
-        }
-        #[cfg(windows)]
-        if let Some(native) = error.downcast_ref::<native_tls::Error>() {
-            // native-tls 不公开底层系统错误码；只读 Rust 的数字后缀，不匹配本地化文案。
-            let detail = native.to_string();
-            let code = detail.rsplit_once("(os error ").and_then(|(_, code)| code.strip_suffix(')'))
-                .and_then(|code| code.parse::<i32>().ok());
-            return code.and_then(|code| windows_transport_issue(code as u32)).unwrap_or(TransportIssue::Tls);
         }
         if let Some(tls) = error.downcast_ref::<ureq::rustls::Error>() {
             use ureq::rustls::CertificateError as Cert;
@@ -620,9 +559,6 @@ fn agent() -> Result<ureq::Agent, Failure> {
         .redirects(0)
         .user_agent(concat!("Daozai/",env!("CARGO_PKG_VERSION")));
     // 仅日历使用系统证书验证，继承用户已信任的自签证书和私有 CA。
-    #[cfg(windows)]
-    let builder = builder.tls_connector(std::sync::Arc::new(native_tls::TlsConnector::new()
-        .map_err(|_| Failure::text(crate::tr!("无法初始化日历安全连接，请重启岛仔后重试", "Could not initialize a secure calendar connection. Restart Daozai and try again.")))?));
     Ok(builder.build())
 }
 

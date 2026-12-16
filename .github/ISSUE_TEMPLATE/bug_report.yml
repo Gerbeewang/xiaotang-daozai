@@ -1,19 +1,19 @@
 name: 问题反馈
-description: 提交可复现的功能或显示问题
+description: 反馈岛仔 Mac 版的功能或显示问题
 title: "[Bug] "
 body:
   - type: input
     id: version
     attributes:
       label: 岛仔版本
-      placeholder: v0.6.39
+      placeholder: v0.6.78
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: 系统与显示环境
-      placeholder: Windows 11，125% 缩放，单显示器
+      label: macOS 版本、芯片与显示环境
+      placeholder: macOS 15.6，M2，内建显示器，外接 4K 屏幕，默认缩放
   - type: textarea
     id: reproduction
     attributes:
@@ -24,4 +24,4 @@ body:
     id: screenshot
     attributes:
       label: 截图或脱敏日志
-      description: 请遮挡邮箱、验证码和私人日程；不要上传密码、Cookie、登录 JSON 或数据目录。
+      description: 请遮挡邮箱、验证码、私人日程和文件路径。不要上传密码、Cookie、登录文件或数据目录。

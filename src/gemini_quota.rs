@@ -4,10 +4,6 @@ use super::{Account,Snapshot,Window};
 use serde_json::{json,Value};
 use std::{fs,io::Read,path::PathBuf,sync::{mpsc,Arc,atomic::{AtomicBool,Ordering}}};
 
-#[cfg(windows)]
-#[path="gemini_browser.rs"]
-mod browser;
-
 const ENDPOINT:&str="https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery";
 const SIGNATURE:&str="2/oee4e7iJB+YlSRDtGuxpv36rfWVddgii370z2JvCuVM=";
 const LOGIN_ERROR:&str="Gemini 登录已失效，请重新连接浏览器账号";
@@ -85,16 +81,6 @@ fn session_path(slot:&str)->Result<PathBuf,String>{
     if slot.len()!=64 || !slot.bytes().all(|b|b.is_ascii_hexdigit()){return Err(LOGIN_ERROR.into());}
     Ok(crate::model::config_dir().join("credentials").join(format!("gemini-{slot}.bin")))
 }
-#[cfg(windows)]
-pub(super) fn protect(raw:&[u8],encrypt:bool)->Result<Vec<u8>,String>{
-    use windows::Win32::{Foundation::{HLOCAL,LocalFree},Security::Cryptography::{CryptProtectData,CryptUnprotectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN}};
-    let input=CRYPT_INTEGER_BLOB{cbData:raw.len().try_into().map_err(|_|LOGIN_ERROR)?,pbData:raw.as_ptr().cast_mut()};let mut output=CRYPT_INTEGER_BLOB::default();
-    unsafe{
-        if encrypt{CryptProtectData(&input,None,None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output)}else{CryptUnprotectData(&input,None,None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output)}.map_err(|_|"无法访问 Windows 安全保存的登录会话")?;
-        let bytes=std::slice::from_raw_parts(output.pbData,output.cbData as usize).to_vec();let _=LocalFree(HLOCAL(output.pbData.cast()));Ok(bytes)
-    }
-}
-#[cfg(not(windows))]
 pub(super) fn protect(_raw:&[u8],_encrypt:bool)->Result<Vec<u8>,String>{Err("当前系统暂不支持安全保存登录会话".into())}
 fn save(session:&Session)->Result<String,String>{
     let slot=slot(&session.email);let path=session_path(&slot)?;
@@ -123,8 +109,7 @@ impl Connect {
         let(tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let stopped=cancel.clone();
         std::thread::spawn(move||{let result=(||{
             let session=if let Some(header)=header{Session{email:email(&address)?,cookie:cookie(&header)?}}else{
-                #[cfg(windows)]{browser::login(&address,&stopped)?}
-                #[cfg(not(windows))]{return Err("Chrome 原生连接暂仅支持 Windows，可使用手动 Cookie 连接".into());}
+                return Err("当前版本暂不支持 Chrome 原生连接".into());
             };
             if stopped.load(Ordering::Relaxed){return Err("已取消 Gemini 连接".into());}
             if expected.as_deref().is_some_and(|s|s!=slot(&session.email)){return Err("当前浏览器是另一个 Google 账号，请切回原账号后重新连接".into());}
@@ -173,7 +158,6 @@ mod tests {
     #[test] fn gemini_unknown_plan_and_reset_stay_unknown(){let mut v=response(json!(0.1),Value::Null);let usage=&mut v[0]["data"]["viewer"]["rpcs"]["getUsageInfo"];usage["subscriptionTier"]=json!("NEW_TIER");usage["pools"][0]["gxu"]["windowRefreshesAt"]=json!("unknown");let s=parse(&v).unwrap();assert!(s.plan.is_empty());assert!(s.windows[0].reset.is_none());}
     #[test] fn gemini_account_selection_and_cookie_validation(){let e=email(" Personal@Example.COM ").unwrap();assert_eq!(e,"personal@example.com");let u=url::Url::parse(&request_url(&e)).unwrap();let pairs=u.query_pairs().collect::<std::collections::HashMap<_,_>>();assert_eq!(pairs["authuser"],e);assert_eq!(pairs["query_signature"],SIGNATURE);assert_eq!(u.host_str(),Some("gemini.google.com"));assert_ne!(slot(&e),slot("work@example.com"));for bad in ["", "test", "a@b\r\nInjected: yes"]{assert!(email(bad).is_err());}assert_eq!(cookie("Cookie: SID=test; SAPISID=other").unwrap(),"SID=test; SAPISID=other");for bad in ["", "SID=test\r\nX: bad", "foo=bar"]{assert!(cookie(bad).is_err());}assert!(session_path("../../other").is_err());}
     #[test] fn gemini_account_redirects_never_forward_cookies_to_another_site(){let url=request_url("personal@example.com");let target=redirect_target(&url,"?authuser=0").unwrap();assert_eq!(url::Url::parse(&target).unwrap().query(),Some("authuser=0"));for to in ["https://accounts.google.com/signin","https://gemini.google.com.evil.invalid/","http://gemini.google.com/","https://gemini.google.com:444/","https://user@gemini.google.com/","/app"]{assert!(redirect_target(&url,to).is_none());}}
-    #[cfg(windows)] #[test] fn gemini_windows_storage_is_encrypted_and_roundtrips(){let raw=b"{\"email\":\"synthetic@example.com\",\"cookie\":\"SID=synthetic-secret\"}";let sealed=protect(raw,true).unwrap();assert!(!sealed.windows(16).any(|w|w==b"synthetic-secret"));assert_eq!(protect(&sealed,false).unwrap(),raw);let mut corrupt=sealed;corrupt[24]^=1;assert!(protect(&corrupt,false).is_err());}
     #[test] fn gemini_read_only_request_does_not_echo_private_errors(){
         use std::net::TcpListener;let server=TcpListener::bind("127.0.0.1:0").unwrap();let url=format!("http://{}/quota",server.local_addr().unwrap());
         let task=std::thread::spawn(move||{let(mut stream,_)=server.accept().unwrap();let mut bytes=[0u8;4096];let n=stream.read(&mut bytes).unwrap();let raw=String::from_utf8_lossy(&bytes[..n]);assert!(raw.starts_with("GET /quota HTTP/1.1"));assert!(raw.to_ascii_lowercase().contains("cookie: sid=synthetic"));use std::io::Write;stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 14\r\nConnection: close\r\n\r\nprivate-secret").unwrap();});
@@ -186,29 +170,5 @@ mod tests {
         let config=super::super::Config::load();let a=config.accounts.iter().find(|a|a.enabled&&a.provider==super::super::Provider::Gemini).expect("需要已有 Gemini 账号");
         let snapshot=fetch(&super::super::http_agent(),a).unwrap();assert!(!snapshot.windows.is_empty());
         println!("已有 Gemini 加密会话读取成功，返回 {} 个额度周期",snapshot.windows.len());
-    }
-    #[cfg(windows)] #[test]
-    #[ignore="使用指定隔离目录验证捕获会话，写入隔离账号配置"]
-    fn gemini_captured_session_independent_refresh(){
-        let _g=crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-        assert!(std::env::var_os("DAOZAI_DATA_DIR").is_some(),"真实验证必须指定隔离测试目录");
-        let slot=fs::read_to_string(crate::model::config_dir().join("verified-slot.txt")).unwrap();
-        let mut config=super::super::Config::default();let id=config.connect_gemini(slot,"Gemini 真实验证".into());
-        let account=config.accounts.iter().find(|a|a.id==id).unwrap();let snapshot=fetch(&super::super::http_agent(),account).unwrap();
-        assert_eq!(snapshot.windows.len(),2);config.save_checked().unwrap();
-        println!("浏览器已断开，原生查询成功：{:?}",snapshot.windows.iter().map(|w|(&w.label,w.remaining)).collect::<Vec<_>>());
-    }
-    #[cfg(windows)] #[test]
-    #[ignore="需要本人允许 Chrome 原生连接，仅更新指定隔离目录中的会话"]
-    fn gemini_native_chrome_live_connection(){
-        let _g=crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-        assert!(std::env::var_os("DAOZAI_DATA_DIR").is_some(),"真实验证必须指定隔离测试目录");
-        let config=super::super::Config::load();let account=config.accounts.iter().find(|a|a.provider==super::super::Provider::Gemini).unwrap();
-        let connect=Connect::start(account.alias.clone(),address(account).unwrap(),None,account.slot.clone());
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(315);
-        let result=loop{if let Some(result)=connect.poll(){break result;}assert!(std::time::Instant::now()<deadline,"Chrome 授权等待超时");std::thread::sleep(std::time::Duration::from_millis(50));};
-        let connected=result.unwrap().finish().unwrap();assert_eq!(connected.snapshot.windows.len(),2);
-        assert_eq!(Some(connected.slot),account.slot);assert!(fetch(&super::super::http_agent(),account).is_ok());
-        println!("原生 Rust 授权连接、身份校验、加密保存及独立刷新全部通过");
     }
 }

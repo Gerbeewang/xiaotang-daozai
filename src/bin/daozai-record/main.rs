@@ -461,10 +461,6 @@ fn main() {
             backdrop: None,
             glass_blur: false,
             opaque_surface: false,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_active: false,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_appearance: Default::default(),
         };
 
         let mut vp = egui::ViewportInfo::default();

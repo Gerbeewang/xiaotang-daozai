@@ -77,8 +77,7 @@ impl Picker {
         let (tx,rx)=mpsc::channel();self.rx=Some(rx);self.error.clear();self.selected=None;
         let ctx=ctx.clone();
         std::thread::spawn(move||{
-            #[cfg(windows)] let result=crate::system::avoidance_windows();
-            #[cfg(not(windows))] let result=Err(crate::tr!("应用选择仅支持 Windows", "App selection is available on Windows").into());
+            let result=Err(crate::tr!("当前版本暂不支持选择应用", "App selection is unavailable in this version").into());
             let _=tx.send(result);ctx.request_repaint();
         });
     }

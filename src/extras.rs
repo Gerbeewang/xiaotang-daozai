@@ -12,8 +12,6 @@ pub(crate) enum AlertSource {
     MailCode(String,u32),
     Messenger(crate::app::Messenger),
     External(String),
-    #[cfg(windows)]
-    Plugin { source: String, id: String },
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -362,103 +360,6 @@ impl App {
         if self.notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|a.health()==Some(kind)){self.hud_notice=None;}
     }
-    #[cfg(windows)]
-    pub(crate) fn mcp_settings(&mut self, ui: &mut egui::Ui) {
-        #[derive(Clone, Copy, PartialEq)]
-        enum Client {
-            WorkBuddy,
-            Qoder,
-            Codex,
-            Generic,
-        }
-
-        settings_label(ui, crate::tr!("MCP 接入", "MCP setup"));
-        settings_card(ui, |ui| {
-            let id = ui.make_persistent_id("mcp-client");
-            let mut client = ui.data(|data| data.get_temp::<Client>(id)).unwrap_or(Client::Codex);
-            settings_control_row_right(ui, crate::tr!("客户端", "Client"), |ui| {
-                let clients = [
-                    (Client::WorkBuddy, "WorkBuddy"),
-                    (Client::Qoder, "Qoder"),
-                    (Client::Codex, "Codex"),
-                    (Client::Generic, crate::tr!("通用 JSON", "Generic JSON")),
-                ];
-                if settings_segmented(ui, &mut client, &clients, 73.0) {
-                    ui.data_mut(|data| data.insert_temp(id, client));
-                }
-            });
-            ui.add_space(4.0);
-            let config = crate::mcp::client_config(client == Client::Codex);
-            let mut preview = config.trim_end();
-            let rows = preview.lines().count();
-            ui.add(egui::TextEdit::multiline(&mut preview)
-                .font(egui::TextStyle::Monospace)
-                .desired_width(f32::INFINITY)
-                .desired_rows(rows));
-            ui.separator();
-            ui.label(egui::RichText::new(crate::tr!("接入后可以这样问 AI", "Try asking the AI")).strong());
-            ui.label(crate::tr!(
-                "写入待办 · “把会议纪要里的行动项加到岛仔待办”",
-                "Add tasks · “Add the action items from these meeting notes to Daozai”"
-            ));
-            ui.label(crate::tr!(
-                "到点提醒 · “明天下午 3 点提醒我交周报”",
-                "Scheduled reminders · “Remind me to send the weekly report tomorrow at 3 PM”"
-            ));
-            ui.label(crate::tr!(
-                "查询日程 · “查一下岛仔里今天有哪些日程”",
-                "Calendar · “What’s on my Daozai calendar today?”"
-            ));
-            ui.label(crate::tr!(
-                "专注计时 · “开始 25 分钟专注”或“暂停计时”",
-                "Focus timer · “Start a 25-minute focus session” or “Pause the timer”"
-            ));
-            let enabled = self.settings.mcp.enabled();
-            ui.horizontal_wrapped(|ui| {
-                let copy = if enabled {
-                    crate::tr!("复制配置", "Copy configuration")
-                } else {
-                    crate::tr!("启用并复制配置", "Enable and copy configuration")
-                };
-                if ui.button(copy).clicked() {
-                    if !enabled {
-                        self.settings.mcp = crate::mcp::Permissions::ALL;
-                    }
-                    ui.ctx().copy_text(config);
-                    self.say(crate::tr!("已复制 MCP 配置", "MCP configuration copied"));
-                }
-                if enabled && ui.button(crate::tr!("停用服务", "Disable service")).clicked() {
-                    self.settings.mcp = Default::default();
-                }
-            });
-            settings_hint(ui, match client {
-                Client::WorkBuddy => crate::tr!(
-                    "在 WorkBuddy 的「插件 → MCP 服务器 → 配置 MCP」中添加 daozai，使用时保持岛仔运行。",
-                    "Add daozai under WorkBuddy’s Plugins → MCP Servers → Configure MCP. Keep Daozai running."
-                ),
-                Client::Qoder => crate::tr!(
-                    "在 Qoder IDE 的「设置 → MCP → 我的服务」中添加 daozai，使用时保持岛仔运行。",
-                    "Add daozai under Qoder IDE’s Settings → MCP → My Servers. Keep Daozai running."
-                ),
-                Client::Codex => crate::tr!(
-                    "把配置加到 Codex 的 config.toml，使用时保持岛仔运行。",
-                    "Add this to Codex’s config.toml. Keep Daozai running while you use it."
-                ),
-                Client::Generic => crate::tr!(
-                    "把配置加到本机客户端的 MCP 设置，使用时保持岛仔运行。",
-                    "Add this to your local client’s MCP settings. Keep Daozai running while you use it."
-                ),
-            });
-            if self.settings.mcp.enabled() {
-                ui.separator();
-                egui::CollapsingHeader::new(crate::tr!("工具权限", "Tool permissions")).show(ui, |ui| {
-                    ui.checkbox(&mut self.settings.mcp.todo_write, crate::tr!("添加待办和提醒", "Add tasks and reminders"));
-                    ui.checkbox(&mut self.settings.mcp.calendar_read, crate::tr!("查询日程", "Read calendar events"));
-                    ui.checkbox(&mut self.settings.mcp.focus_control, crate::tr!("控制专注计时", "Control the focus timer"));
-                });
-            }
-        });
-    }
 
     pub(crate) fn phase_secs(&self, phase: Phase) -> f32 {
         (match phase {
@@ -601,18 +502,6 @@ impl App {
         if self.fullscreen_hidden && a.health().is_some(){return;}
         if self.settings.notifications {
             const MAX_PENDING_ALERTS: usize = 8;
-            #[cfg(windows)]
-            if let AlertSource::Plugin { source, .. } = &a.source {
-                let pending = self.alerts.iter_mut().find(|alert| {
-                    matches!(&alert.source, AlertSource::Plugin { source: current, .. } if current == source)
-                });
-                if let Some(pending) = pending {
-                    *pending = a;
-                } else if self.alerts.len() < MAX_PENDING_ALERTS {
-                    self.alerts.push_back(a);
-                }
-                return;
-            }
             if system && a.source==AlertSource::Internal && self.settings.system_notify {
                 let sound = if !self.settings.sound { NotificationSound::Silent }
                     else if a.health().is_some() { NotificationSound::Health }
@@ -629,20 +518,8 @@ impl App {
                 return;
             }
             let index = self.alerts.len();
-            #[cfg(windows)]
-            let index = {
-                if self.notice.as_ref().is_some_and(|alert| matches!(alert.source, AlertSource::Plugin { .. })) {
-                    self.notice = None;
-                }
-                self.alerts.iter().position(|alert| matches!(alert.source, AlertSource::Plugin { .. })).unwrap_or(index)
-            };
             self.alerts.insert(index, a);
             while self.alerts.len() > MAX_PENDING_ALERTS {
-                #[cfg(windows)]
-                if let Some(index) = self.alerts.iter().position(|alert| matches!(alert.source, AlertSource::Plugin { .. })) {
-                    self.alerts.remove(index);
-                    continue;
-                }
                 self.alerts.pop_front();
             }
         }
@@ -764,8 +641,6 @@ impl App {
             AlertSource::MailCode(..)=>!self.fullscreen_hidden,
             AlertSource::Messenger(client)=>client.enabled(&self.settings),
             AlertSource::External(id)=>self.settings.read_notifications && crate::messenger::NotificationFilter::for_settings(&self.settings).allows(id) && self.settings.notifications && !crate::messenger::suppresses_toast(&a.title,id,crate::messenger::toast_suppression(&self.settings)) && self.notification_apps.items.iter().any(|(key,_,on)|key==id && *on),
-            #[cfg(windows)]
-            AlertSource::Plugin { .. } => self.settings.notifications,
         };
         self.alerts.retain(&allowed);
         if self.notice.as_ref().is_some_and(|a|!allowed(a)){self.notice=None;}
@@ -794,11 +669,6 @@ impl App {
     }
     pub(crate) fn draw_notice(&mut self, c:&Card,panel:Rect,a:&Alert,_cmds:&mut Vec<Cmd>){
         let nc=c.clipped(0.0,0.0,panel.width(),panel.height());
-        #[cfg(windows)]
-        if let AlertSource::Plugin { source, id } = &a.source {
-            self.draw_plugin_notice_banner(&nc, a, source, id, _cmds);
-            return;
-        }
         if let AlertSource::MailCode(account,uid)=&a.source {
             if let Some(item)=self.mail.alert_code_item(account,*uid,self.t,self.settings.mail_code_hide_seconds) {
                 let code=item.code.as_deref().unwrap_or_default();
@@ -1033,7 +903,6 @@ impl App {
         }
     }
 
-
 }
 
 /// 将本地提醒时间规范化，拒绝不存在的日期与超出范围的时分。
@@ -1203,12 +1072,6 @@ mod tests {
 
 pub(crate) struct TaskDraft {index:Option<usize>,source_image:Option<std::path::PathBuf>,original:String,text:String,due:String,error:String,focused:bool,reminder_only:bool,pub(crate) repeat:u8,pub(crate) picker:crate::task_picker::ReminderPicker}
 impl App {
-    #[cfg(windows)]
-    pub(crate) fn review_shelf_task(&mut self,text:String,due:Option<String>,source_image:Option<std::path::PathBuf>){
-        let picker=crate::task_picker::ReminderPicker::new(due.as_deref());
-        self.show_page(4);
-        self.task_dialog=Some(TaskDraft{index:None,source_image,original:String::new(),text,due:due.unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:0,picker});
-    }
     pub(crate) fn open_task_dialog(&mut self,index:usize){
         if let Some(task)=self.todos.items.get(index){
             let draft=TaskDraft{index:Some(index),source_image:None,original:task.text.clone(),text:task.text.clone(),due:task.due.clone().unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:task.repeat,picker:crate::task_picker::ReminderPicker::new(task.due.as_deref())};
@@ -1495,8 +1358,11 @@ impl App {
                     self.settings.sound=!(self.settings.system_notify && self.settings.sound);
                     if self.settings.sound {self.settings.system_notify=true;}
                 }
-                if setting_button(c,43.0,84.0,152.0,if self.settings.read_notifications{crate::tr!("断开系统通知", "Disconnect Windows")}else{crate::tr!("连接系统通知", "Connect Windows")},self.settings.read_notifications,"set-listener"){self.pending.push(if self.settings.read_notifications{Cmd::DisconnectNotifications}else{Cmd::RequestNotifications});}
-                let status=c.fit(&self.listener_status,10.5,W::Regular,170.0);c.text(210.0,97.0,&status,10.5,W::Regular,theme::GRAY,H::Left);
+                if setting_button(c,43.0,84.0,152.0,if self.settings.system_notify{crate::tr!("系统通知 · 开", "Notifications · On")}else{crate::tr!("系统通知 · 关", "Notifications · Off")},self.settings.system_notify,"set-system-notify"){
+                    self.settings.system_notify=!self.settings.system_notify;
+                    if !self.settings.system_notify {self.settings.sound=false;}
+                }
+                if setting_button(c,212.0,84.0,153.0,crate::tr!("更多提醒设置", "More alert settings"),false,"set-alert-options"){self.open_settings_category(3);}
             }
         }
         if before!=format!("{:?}",self.settings){self.settings.save();}
@@ -1753,104 +1619,193 @@ const SUPPORT_RECENT_URI: &str = "support-recent-uri";
 const SUPPORT_WALL_URI: &str = "support-wall-uri";
 const BUNDLED_SUPPORTERS: usize = 108;
 
-fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SupportAuthor { Xiaotang, Gerbee }
+
+impl SupportAuthor {
+    const ALL: [Self; 2] = [Self::Xiaotang, Self::Gerbee];
+
+    // 原图随应用打包，显示时只取包含白边的码区。顺序固定为微信、支付宝。
+    fn codes(self) -> [(&'static [u8], [u32; 3]); 2] {
+        match self {
+            Self::Xiaotang => [
+                (include_bytes!("../assets/support/support-wechat-original.jpg"), [330, 370, 600]),
+                (include_bytes!("../assets/support/support-alipay-original.jpg"), [200, 660, 860]),
+            ],
+            Self::Gerbee => [
+                (include_bytes!("../assets/support/gerbee-wechat.png"), [360, 457, 770]),
+                (include_bytes!("../assets/support/gerbee-alipay.jpg"), [205, 665, 850]),
+            ],
+        }
+    }
+
+    fn texture_id(self, index: usize) -> egui::Id {
+        egui::Id::new(("support-author-qr", self, index))
+    }
+}
+
+fn support_authors(ui: &mut egui::Ui, supporters: &mut crate::supporters::State) {
     supporters.refresh(ui.ctx());
     let snapshot = supporters.snapshot();
     let wall_id = egui::Id::new("support-author-wall");
     if ui.ctx().data(|data| data.get_temp::<bool>(wall_id).unwrap_or(false)) {
         release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::tr!("感谢墙", "Supporters")).size(17.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.link(crate::tr!("← 返回", "← Back")).clicked() {
-                    ui.ctx().data_mut(|data| data.insert_temp(wall_id, false));
-                }
+        settings_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(crate::tr!("感谢墙", "Supporters")).size(17.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.link(crate::tr!("← 返回", "← Back")).clicked() {
+                        ui.ctx().data_mut(|data| data.insert_temp(wall_id, false));
+                    }
+                });
             });
+            ui.label(egui::RichText::new(crate::tr!("按累计支持排序", "Ranked by total contributions")).size(11.0).weak());
+            ui.add_space(4.0);
+            let image = match snapshot {
+                Some(data) => egui::Image::from_bytes(format!("bytes://supporters/wall-{}.webp", data.version), data.wall.clone()),
+                None => egui::Image::new(egui::include_image!("../assets/support/wall.webp")),
+            }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text(crate::tr!("岛仔感谢墙", "Daozai supporters"));
+            add_support_image(ui, image, SUPPORT_WALL_URI);
         });
-        ui.label(egui::RichText::new(crate::tr!("按累计支持排序", "Ranked by total contributions")).size(11.0).weak());
-        ui.add_space(4.0);
-        let image = match snapshot {
-            Some(data) => egui::Image::from_bytes(format!("bytes://supporters/wall-{}.webp", data.version), data.wall.clone()),
-            None => egui::Image::new(egui::include_image!("../assets/support/wall.webp")),
-        }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text(crate::tr!("岛仔感谢墙", "Daozai supporters"));
-        add_support_image(ui, image, SUPPORT_WALL_URI);
         return;
     }
     release_support_image(ui.ctx(), SUPPORT_WALL_URI);
-    let id=egui::Id::new("support-author-open");
-    let open=ui.ctx().data(|data|data.get_temp::<bool>(id).unwrap_or(false));
-    if !open {release_support_codes(ui.ctx());}
-    let dark=ui.visuals().dark_mode;
-    ui.scope(|ui|{
-    if !open {
-    egui::Frame::new().fill(if dark{Color32::from_rgb(42,37,53)}else{Color32::from_rgb(239,233,250)})
-        .corner_radius(10.0).inner_margin(egui::Margin::symmetric(12,8)).show(ui,|ui|{
-            let image_width=120.0;
-            let text_width=(ui.available_width()-image_width-ui.spacing().item_spacing.x).max(0.0);
-            ui.horizontal(|ui|{
-                ui.allocate_ui_with_layout(egui::vec2(text_width,64.0),egui::Layout::top_down(egui::Align::Min).with_main_align(egui::Align::Center),|ui|{
-                    ui.set_max_width(text_width);
-                    ui.label(egui::RichText::new(crate::tr!("请小唐喝杯咖啡", "Buy Xiaotang a coffee")).size(19.0).strong());
-                    ui.add(egui::Label::new(crate::tr!("岛仔陪你认真生活，你的支持，陪小唐把它慢慢做好。", "Your support helps Xiaotang keep improving Daozai.")).wrap());
-                });
-                ui.add(egui::Image::new(egui::include_image!("../assets/support/daozai-coffee.svg")).fit_to_exact_size(egui::vec2(image_width,62.5)));
-            });
-        });
-    } else {
-        ui.set_min_height(200.0);
-        let ctx=ui.ctx().clone();
-        // 只解码一次并裁出二维码区域，按实际显示像素缩小：原图解码后两张合计约 17MB，缩小后不到 1MB。
-        let pixels=((180.0*ctx.pixels_per_point()).ceil() as u32).clamp(180,600);
-        ui.columns(2,|columns|{
-            for (i,(name,bytes,crop,color)) in [
-                (crate::tr!("微信支付", "WeChat Pay"),include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0],Color32::from_rgb(5,160,80)),
-                (crate::tr!("支付宝", "Alipay"),include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0],Color32::from_rgb(22,120,255)),
-            ].into_iter().enumerate(){
-                let texture_id=egui::Id::new(("support-author-qr",i));
-                let texture=ctx.data_mut(|data|data.get_temp::<egui::TextureHandle>(texture_id)).filter(|texture|texture.size()==[pixels as usize;2]).unwrap_or_else(||{
-                    let image=support_code_image(bytes,crop,pixels);
-                    let texture=ctx.load_texture(name,image,egui::TextureOptions::LINEAR);
-                    ctx.data_mut(|data|data.insert_temp(texture_id,texture.clone()));texture
-                });
-                let uv=egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0));
-                columns[i].vertical_centered(|ui|{
-                    ui.label(egui::RichText::new(name).color(color).strong());
-                    let side=ui.available_width().min(156.0);
-                    ui.add(egui::Image::new((texture.id(),egui::vec2(side,side))).uv(uv));
-                    ui.label(egui::RichText::new(if i==0{crate::tr!("打开微信扫一扫", "Scan in WeChat")}else{crate::tr!("打开支付宝扫一扫", "Scan in Alipay")}).size(11.0));
-                });
+    // 同时只展开一位作者，避免扫码时混淆收款人。
+    let id = egui::Id::new("support-author-open");
+    let active = ui.data(|data| data.get_temp::<SupportAuthor>(id));
+    let mut next = active;
+    let mut view_wall = false;
+    for author in SupportAuthor::ALL {
+        let open = active == Some(author);
+        if author == SupportAuthor::Gerbee { ui.add_space(7.0); }
+        settings_card(ui, |ui| {
+            if support_card(ui, author, open) {
+                next = (!open).then_some(author);
+            }
+            if author == SupportAuthor::Xiaotang {
+                if open {
+                    release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
+                } else {
+                    view_wall = support_recent(ui, snapshot);
+                }
             }
         });
     }
-    });
-    let button=egui::Button::new(egui::RichText::new(if open{crate::tr!("返回", "Back")}else{crate::tr!("请喝咖啡 · 支持作者", "Buy the developer a coffee")}).color(Color32::from_rgb(33,27,51)))
-        .fill(Color32::from_rgb(182,163,245)).corner_radius(8.0);
-    if ui.add_sized([ui.available_width(),32.0],button).clicked(){
-        ui.ctx().data_mut(|data|data.insert_temp(id,!open));
+    if view_wall {
+        ui.data_mut(|data| data.insert_temp(wall_id, true));
+        supporters.refresh_on_open(ui.ctx());
+        next = None;
     }
-    ui.add_space(if open{4.0}else{7.0});
-    ui.label(egui::RichText::new(crate::tr!("完全自愿 · 感谢每一份支持 · 不影响功能使用", "Contributions are optional. Thank you for your support.")).size(11.0).color(ui.visuals().weak_text_color()));
-    if !open {
-        ui.add_space(4.0);
-        ui.separator();
-        let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
-        ui.label(crate::tr!("已有 {count} 位朋友请岛仔喝过咖啡", "{count} people have supported Daozai";));
-        let view_wall = ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(crate::tr!("最近支持", "Recent Supporters")).size(11.0).weak());
-            let image = match snapshot {
-                Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
-                None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
-            }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent Daozai supporters"));
-            add_support_image(ui, image, SUPPORT_RECENT_URI);
-            ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked()
-        }).inner;
-        if view_wall {
-            ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
-            supporters.refresh_on_open(ui.ctx());
+    if next != active {
+        release_support_codes(ui.ctx());
+        if let Some(author) = next {
+            ui.data_mut(|data| data.insert_temp(id, author));
         }
-    } else {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
     }
+}
+
+fn support_card(ui: &mut egui::Ui, author: SupportAuthor, open: bool) -> bool {
+    let (title, description, button, background, accent) = match author {
+        SupportAuthor::Xiaotang => (
+            crate::tr!("请原作者小唐喝杯咖啡", "Buy Xiaotang a coffee"),
+            crate::tr!("岛仔陪你认真生活，你的支持，陪小唐把它慢慢做好。", "Support Xiaotang, the original creator of Daozai."),
+            crate::tr!("请喝咖啡 · 支持小唐", "Support Xiaotang"),
+            settings_color(ui.ctx(), Color32::from_rgb(42,37,53), Color32::from_rgb(239,233,250)),
+            Color32::from_rgb(182,163,245),
+        ),
+        SupportAuthor::Gerbee => (
+            crate::tr!("请二开作者Gerbee喝杯咖啡", "Buy Gerbee a coffee"),
+            crate::tr!("感谢你支持 Gerbee 继续改进岛仔的 macOS 版。", "Support Gerbee, who maintains the macOS fork."),
+            crate::tr!("请喝咖啡 · 支持 Gerbee", "Support Gerbee"),
+            settings_color(ui.ctx(), Color32::from_rgb(53,42,37), Color32::from_rgb(252,239,226)),
+            Color32::from_rgb(245,191,147),
+        ),
+    };
+    let mut reveal = false;
+    if open {
+        ui.label(egui::RichText::new(title).size(17.0).strong());
+        reveal = support_codes(ui, author);
+    } else {
+        egui::Frame::new().fill(background).corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(12,8)).show(ui, |ui| {
+                let width = ui.available_width();
+                let image_width = (width - 258.0).clamp(58.0, 120.0);
+                let text_width = (width - image_width - ui.spacing().item_spacing.x).max(0.0);
+                // 先按实际列宽折行，再把文字和插图在横幅内分别居中。
+                let layout = |text: egui::WidgetText| text.into_galley(ui, Some(egui::TextWrapMode::Wrap), text_width, egui::TextStyle::Body);
+                let title = layout(egui::RichText::new(title).size(19.0).strong().into());
+                let description = layout(description.into());
+                let text_height = title.size().y + description.size().y + ui.spacing().item_spacing.y;
+                let image_size = egui::vec2(image_width, image_width * 177.0 / 340.0);
+                let size = egui::vec2(width, text_height.max(image_size.y));
+                ui.set_min_width(width);
+                ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(text_width,text_height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(text_width);
+                        ui.label(title);
+                        ui.label(description);
+                    });
+                    ui.add(egui::Image::new(egui::include_image!("../assets/support/daozai-coffee.svg")).fit_to_exact_size(image_size));
+                });
+            });
+    }
+    let button = egui::Button::new(egui::RichText::new(if open { crate::tr!("返回", "Back") } else { button })
+        .color(Color32::from_rgb(33,27,51))).fill(accent).corner_radius(8.0);
+    let clicked = ui.add_sized([ui.available_width(),32.0], button).clicked();
+    ui.add_space(if open { 4.0 } else { 7.0 });
+    settings_hint(ui, crate::tr!("完全自愿 · 感谢每一份支持 · 不影响功能使用", "Contributions are optional. Thank you for your support."));
+    if reveal { ui.scroll_to_rect(ui.min_rect(), None); }
+    clicked
+}
+
+/// 返回是否刚加载过二维码，让小窗口首次展开时将收款人和两张码一起滚入视野。
+fn support_codes(ui: &mut egui::Ui, author: SupportAuthor) -> bool {
+    let ctx = ui.ctx().clone();
+    let pixels = ((180.0 * ctx.pixels_per_point()).ceil() as u32).clamp(180,600);
+    let mut loaded = false;
+    ui.columns(2, |columns| {
+        for (i, (bytes, crop)) in author.codes().into_iter().enumerate() {
+            let (name, hint, color) = if i == 0 {
+                (crate::tr!("微信支付", "WeChat Pay"), crate::tr!("打开微信扫一扫", "Scan in WeChat"),
+                    settings_color(&ctx, Color32::from_rgb(88,212,145), Color32::from_rgb(5,126,62)))
+            } else {
+                (crate::tr!("支付宝", "Alipay"), crate::tr!("打开支付宝扫一扫", "Scan in Alipay"),
+                    settings_color(&ctx, Color32::from_rgb(102,173,255), Color32::from_rgb(22,103,210)))
+            };
+            let texture_id = author.texture_id(i);
+            let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(texture_id))
+                .filter(|texture| texture.size() == [pixels as usize; 2]).unwrap_or_else(|| {
+                    let image = support_code_image(bytes, crop, pixels);
+                    let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+                    ctx.data_mut(|data| data.insert_temp(texture_id, texture.clone()));
+                    loaded = true;
+                    texture
+                });
+            columns[i].vertical_centered(|ui| {
+                ui.label(egui::RichText::new(name).color(color).strong());
+                let side = ui.available_width().min(180.0);
+                ui.add(egui::Image::new((texture.id(), egui::vec2(side,side))).alt_text(name));
+                ui.label(egui::RichText::new(hint).size(11.0));
+            });
+        }
+    });
+    loaded
+}
+
+fn support_recent(ui: &mut egui::Ui, snapshot: Option<&crate::supporters::Snapshot>) -> bool {
+    ui.add_space(4.0);
+    ui.separator();
+    let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
+    ui.label(crate::tr!("已有 {count} 位朋友请小唐喝过咖啡", "{count} people have supported Xiaotang";));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(crate::tr!("最近支持", "Recent Supporters")).size(11.0).weak());
+        let image = match snapshot {
+            Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
+            None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
+        }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent Daozai supporters"));
+        add_support_image(ui, image, SUPPORT_RECENT_URI);
+        ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked()
+    }).inner
 }
 
 fn add_support_image(ui: &mut egui::Ui, image: egui::Image<'_>, key: &str) {
@@ -1873,6 +1828,7 @@ fn release_support_image(ctx: &egui::Context, key: &str) {
 }
 
 fn release_support_images(ctx: &egui::Context) {
+    release_support_codes(ctx);
     let uris = ctx.data_mut(|data| [SUPPORT_RECENT_URI, SUPPORT_WALL_URI].map(|key| data.remove_temp::<String>(egui::Id::new(key))));
     for uri in uris.into_iter().flatten() { ctx.forget_image(&uri); }
 }
@@ -1981,20 +1937,6 @@ fn shortcut_control(ui: &mut egui::Ui, value: &mut String, example: &str, clear_
     });
 }
 
-fn mail_connection_choice(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, use_windows_proxy: &mut bool) -> bool {
-    let before = *use_windows_proxy;
-    let direct = crate::tr!("直连（默认）", "Direct (default)");
-    let proxy = crate::tr!("使用 Windows 手动代理", "Use Windows manual proxy");
-    settings_control_row(ui, crate::tr!("连接方式", "Connection"), 56.0, |ui| {
-        egui::ComboBox::from_id_salt(id_salt).width(170.0)
-            .selected_text(if before { proxy } else { direct })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(use_windows_proxy, false, direct);
-                ui.selectable_value(use_windows_proxy, true, proxy);
-            }).response
-    });
-    *use_windows_proxy != before
-}
 fn setting_number<N:egui::emath::Numeric>(ui:&mut egui::Ui,title:&str,value:&mut N,min:N,max:N,suffix:&str,speed:f64)->bool{
     let mut changed=false;
     settings_control_row(ui,title,80.0,|ui|{
@@ -2273,113 +2215,15 @@ fn calendar_test_button(ui: &mut egui::Ui, busy: bool) -> bool {
 
 impl App {
     fn task_calendar_settings(&mut self, ui: &mut egui::Ui) {
-        use crate::calendar::Provider;
-        let ctx = ui.ctx().clone();
-        let dedicated = self.task_calendar_is_dedicated();
-        let has_accounts = self.task_calendar_accounts().next().is_some();
-        let busy = self.task_calendar_testing();
+        self.close_task_calendar_form();
         settings_label(ui, crate::tr!("CalDAV 待办", "CalDAV Tasks"));
         settings_card(ui, |ui| {
-            setting_row(ui, crate::tr!("同步待办", "Sync Tasks"),
-                crate::tr!("读取远端待办，在岛上标记为「只读」", "Show remote tasks on the island as read only"),
-                &mut self.settings.calendar_read_tasks);
-            ui.add_enabled_ui(self.settings.calendar_read_tasks && has_accounts, |ui| {
-                setting_row(ui, crate::tr!("自动同步待办", "Auto Sync Tasks"),
-                    crate::tr!("每 5 分钟更新一次，也可立即同步", "Refresh every 5 minutes, with manual sync available"),
-                    &mut self.settings.calendar_tasks_auto_sync);
-            });
-            ui.separator();
-            if has_accounts {
-                let source = if dedicated { crate::tr!("待办专用账号", "Task-only Account") }
-                    else { crate::tr!("复用已连接的日历账号", "Use Connected Calendar Accounts") };
-                ui.label(source);
-                for config in self.task_calendar_accounts() {
-                    let provider = config.provider.label();
-                    let user = &config.username;
-                    let label = crate::tr!("{provider} · {user}", "{provider} · {user}";);
-                    let state = self.task_calendar.feed(config);
-                    let status = if !self.settings.calendar_read_tasks {
-                        label
-                    } else if let Some(batch) = state.and_then(|state| state.batch.as_ref()) {
-                        let count = batch.tasks.len();
-                        let issue = state.filter(|state| !state.error.is_empty()).map_or(batch.warning.as_str(), |state| state.error.as_str());
-                        if issue.is_empty() { crate::tr!("{label} · 已读取 {count} 条待办", "{label} · {count} tasks read";) }
-                        else { crate::tr!("{label} · 已读取 {count} 条待办 · {issue}", "{label} · {count} tasks read · {issue}";) }
-                    } else if let Some(error) = state.map(|state| state.error.as_str()).filter(|error| !error.is_empty()) {
-                        crate::tr!("{label} · {error}", "{label} · {error}";)
-                    } else {
-                        crate::tr!("{label} · 正在读取待办…", "{label} · Reading tasks…";)
-                    };
-                    settings_hint(ui, &status);
-                }
-            } else {
-                settings_hint(ui, crate::tr!("连接 CalDAV 后即可同步待办", "Connect a CalDAV account to sync tasks"));
-            }
-            ui.horizontal_wrapped(|ui| {
-                let connect = if dedicated { crate::tr!("更换待办账号", "Change Task Account") }
-                    else { crate::tr!("连接待办专用账号", "Connect Task-only Account") };
-                if ui.add_enabled(!busy, egui::Button::new(connect)).clicked() {
-                    self.open_task_calendar_form();
-                }
-                if has_accounts && ui.add_enabled(self.settings.calendar_read_tasks,
-                    egui::Button::new(crate::tr!("立即同步", "Sync Now"))).clicked()
-                {
-                    self.pending.push(Cmd::TaskCalendarSync);
-                }
-                if dedicated && ui.add_enabled(!busy, egui::Button::new(crate::tr!("断开待办账号", "Disconnect Task Account"))).clicked() {
-                    self.disconnect_task_calendar();
-                }
-            });
-            if !self.task_calendar.form.open && !self.task_calendar.note.is_empty() {
-                settings_hint(ui, &self.task_calendar.note);
+            settings_hint(ui, crate::tr!("本机待办和到期提醒可正常使用。当前版本暂不支持 CalDAV 待办同步。",
+                "Local tasks and due alerts are available. This version cannot sync CalDAV tasks."));
+            if self.task_calendar_is_dedicated() && ui.button(crate::tr!("断开待办账号", "Disconnect Task Account")).clicked() {
+                self.disconnect_task_calendar();
             }
         });
-        if !self.task_calendar.form.open { return; }
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("settings-task-caldav-add"))
-            .frame(settings_modal_frame(&ctx)).backdrop_color(Color32::from_black_alpha(110))
-            .show(&ctx, |ui| {
-                ui.set_width(460.0);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                settings_apply_style(ui);
-                close = settings_modal_title(ui, crate::tr!("连接待办 CalDAV", "Connect CalDAV Tasks"));
-                let mut provider = self.task_calendar.form.provider;
-                ui.add_enabled_ui(!busy, |ui| {
-                    if settings_segmented(ui, &mut provider, &[
-                        (Provider::Custom, Provider::Custom.label()),
-                        (Provider::ICloud, Provider::ICloud.label()),
-                        (Provider::Feishu, Provider::Feishu.label()),
-                        (Provider::DingTalk, Provider::DingTalk.label()),
-                    ], 104.0) {
-                        let form = &mut self.task_calendar.form;
-                        form.provider = provider;
-                        form.server.clear();
-                        form.username.clear();
-                        form.password.clear();
-                        form.show = false;
-                    }
-                    if calendar_account_inputs(ui, &mut self.task_calendar.form, true) {
-                        self.task_calendar.note = crate::tr!("已从粘贴内容中填入用户名和密码", "Filled in the username and password from the pasted text").into();
-                        self.task_calendar.note_error = false;
-                    }
-                });
-                ui.add_space(9.0);
-                if calendar_test_button(ui, busy) {
-                    match calendar_connection_input(&self.task_calendar.form) {
-                        Ok(config) => self.test_task_calendar(config, self.task_calendar.form.password.clone()),
-                        Err(error) => { self.task_calendar.note = error; self.task_calendar.note_error = true; }
-                    }
-                }
-                settings_hint(ui, crate::tr!("连接成功后，密码存入 Windows 凭据管理器。此账号仅用于待办。",
-                    "The password is saved in Windows Credential Manager after connecting. This account is used for tasks."));
-                if !self.task_calendar.note.is_empty() {
-                    let color = if self.task_calendar.note_error {
-                        settings_color(&ctx, Color32::from_rgb(255,125,125), Color32::from_rgb(184,34,34))
-                    } else { settings_color(&ctx, Color32::from_gray(210), Color32::from_gray(55)) };
-                    ui.add(egui::Label::new(egui::RichText::new(&self.task_calendar.note).color(color)).wrap());
-                }
-            });
-        if close || modal.should_close() { self.close_task_calendar_form(); }
     }
 
     fn settings_group_visible(&self,start:usize,end:usize)->bool{
@@ -2418,9 +2262,6 @@ impl App {
             #[cfg(feature="sdk-js")]
             None,
         );
-        #[cfg(all(windows, feature="sdk-js"))]
-        let opened_listings = start == SETTINGS_TAB_PLUGINS && self.plugins.sidebar_market_listings(ui, &response);
-        #[cfg(not(all(windows, feature="sdk-js")))]
         let opened_listings = false;
         if opened_listings || (response.clicked() && !selected) {
             self.settings_tab = start;
@@ -2499,11 +2340,8 @@ impl App {
         if !self.module_on(crate::app::QUOTA_PAGE)&&self.quota.connect_open {self.quota_close_connection();}
         if !self.settings_open{
             if self.window_layout().close(){release_support_images(ctx);}
-            release_support_codes(ctx);
             self.weather_source.close();
         }
-        self.updates.poll(ctx);
-        self.updates.dialog_ui(ctx);
         if !self.settings_open{return;}
         let id=Self::settings_viewport_id();
         let focus_requested=std::mem::take(&mut self.settings_focus_requested);
@@ -2531,8 +2369,6 @@ impl App {
             }
             if ctx.input(|i|i.viewport().close_requested()){self.settings_open=false;self.quota_close_connection();self.calendar.form.dismiss_add_dialog();self.close_task_calendar_form();}
             let before=format!("{:?}",self.settings);
-            #[cfg(all(windows, feature="sdk-js"))]
-            ctx.request_repaint_after(self.plugins.poll_market_listings());
             #[cfg(feature="sdk-js")]
             let plugin_pages: Vec<_> = self.plugins.standalone_settings_pages()
                 .map(|(id, name)| (id.to_owned(), name.to_owned())).collect();
@@ -2675,10 +2511,6 @@ impl App {
                 #[cfg(feature="sdk-js")]
                 let scroll = if let Some((id, _)) = plugin { scroll.id_salt(("settings-plugin-scroll", id)) }
                     else { scroll.id_salt(("settings-scroll",tab)) };
-                #[cfg(all(windows, feature="sdk-js"))]
-                let scroll = if tab == SETTINGS_TAB_PLUGINS && plugin.is_none() {
-                    scroll.id_salt(self.plugins.settings_scroll_id(ui))
-                } else { scroll };
                 #[cfg(not(feature="sdk-js"))]
                 let scroll = scroll.id_salt(("settings-scroll",tab));
                 let _scroll_output=scroll.show(ui,|ui|{
@@ -2687,10 +2519,6 @@ impl App {
                     #[cfg(feature="sdk-js")]
                     if let Some((id, _)) = plugin {
                         self.plugins.standalone_settings(ui, id);
-                        #[cfg(windows)]
-                        if id == crate::christmas_desktop::PLUGIN_ID {
-                            self.christmas_settings(ui);
-                        }
                         return;
                     }
                     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
@@ -2702,8 +2530,6 @@ impl App {
                     }
                     SETTINGS_TAB_WIRELESS=>{
                         let on=self.settings_feature_header(ui,crate::app::BLUETOOTH_PAGE,crate::tr!("查看蓝牙电量和 2.4G 接收器状态", "Bluetooth battery levels and 2.4 GHz receiver status"),|_,_|{});
-                        #[cfg(all(windows,feature="sdk-js"))]
-                        self.plugins.wireless_settings(ui, &self.wireless_enhancement, on);
                         ui.add_enabled_ui(on,|ui|{
                             settings_label(ui,crate::tr!("岛上常驻", "Always on the Island"));
                             settings_card(ui,|ui|{
@@ -2728,7 +2554,6 @@ impl App {
                         let calendar_on=self.module_on(crate::app::CALENDAR_PAGE);
                         let quota_on=self.quota_active();
                         if let Some(route)=self.plugins.manage(ui,on,calendar_on,quota_on,
-                            #[cfg(all(windows,feature="sdk-material"))] self.material_active_id.as_deref().filter(|_| self.material_capture_forced),
                         ){self.apply_settings_navigation(route);}
                     }
                     12=>{
@@ -2821,7 +2646,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans")];
+                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("本机邮箱记录，暂不支持收信", "Local mail records. Receiving mail is unavailable."),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("本机日历、日程提醒与 .ics 导入", "Local calendar, event alerts, and .ics imports"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、内存、网络与磁盘", "CPU, memory, network, and disk"),crate::tr!("当前版本暂不支持蓝牙设备监测", "Bluetooth monitoring is unavailable in this version"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans")];
                             settings_hint(ui,crate::tr!("拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -2940,68 +2765,6 @@ impl App {
                                 }
                             });
                         });
-                        #[cfg(windows)]
-                        {
-                            settings_label(ui,crate::tr!("系统托盘", "System tray"));
-                            settings_card(ui,|ui|{
-                                let before=self.settings.show_tray_shortcut;
-                                setting_row(ui,crate::tr!("在岛上显示托盘按钮", "Show tray button on the island"),
-                                    "",&mut self.settings.show_tray_shortcut);
-                                if self.settings.show_tray_shortcut!=before {ctx.request_repaint_of(egui::ViewportId::ROOT);}
-                                ui.separator();
-                                crate::settings_window::hidden_icons_action(ui);
-                            });
-                        }
-                        #[cfg(windows)]
-                        {
-                            settings_label(ui, crate::tr!("快捷键", "Shortcuts"));
-                            settings_card(ui, |ui| {
-                                let enabled = self.settings.island_hotkey_enabled;
-                                let mut requested = enabled;
-                                setting_row(ui, crate::tr!("呼出岛仔", "Open Daozai"),
-                                    crate::tr!("鼠标进入岛仔后，移开自动收起。", "After the pointer enters Daozai, moving it away collapses the island."),
-                                    &mut requested);
-                                let draft_id = ui.id().with("island-hotkey-draft");
-                                let mut key = ui.data(|data| data.get_temp::<String>(draft_id))
-                                    .unwrap_or_else(|| self.settings.island_hotkey.clone());
-                                shortcut_control(ui, &mut key, crate::model::DEFAULT_ISLAND_HOTKEY, None);
-                                if key.trim() == self.settings.island_hotkey {
-                                    ui.data_mut(|data| data.remove::<String>(draft_id));
-                                } else {
-                                    ui.data_mut(|data| data.insert_temp(draft_id, key.clone()));
-                                }
-                                let valid = crate::model::KeyCombination::parse_island(key.trim()).is_some();
-                                let apply = key.trim() != self.settings.island_hotkey
-                                    && ui.add_enabled(valid, egui::Button::new(crate::tr!("应用组合键", "Apply shortcut"))).clicked();
-                                if !valid {
-                                    settings_hint(ui, crate::tr!("请输入有效的组合键，例如 Ctrl+Shift+F11。", "Enter a valid shortcut such as Ctrl+Shift+F11."));
-                                }
-                                if self.island_hotkey_error {
-                                    settings_hint(ui, crate::tr!("这组快捷键无法注册，可能已被其他应用占用。", "Could not register the shortcut. Another app may already use it."));
-                                }
-                                if apply || requested != enabled {
-                                    let key = if apply { key.trim().into() } else { self.settings.island_hotkey.clone() };
-                                    self.pending.push(Cmd::SetIslandHotkey { enabled: requested, key });
-                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                                }
-                            });
-                        }
-                        #[cfg(windows)]
-                        settings_card(ui, |ui| {
-                            setting_row(ui, crate::tr!("鼠标穿透", "Mouse click-through"),
-                                crate::tr!("开启后，按住下方快捷键再点击，可操作岛仔下方的应用。", "Enable to hold the key below and click through to the app behind Daozai."),
-                                &mut self.mouse_passthrough_enabled);
-                            ui.separator();
-                            let key = &mut self.settings.mouse_passthrough_key;
-                            settings_control_row(ui, crate::tr!("鼠标穿透快捷键", "Click-through key"), 122.0, |ui| {
-                                egui::ComboBox::from_id_salt("mouse-passthrough-key").width(100.0)
-                                    .selected_text(key.name()).show_ui(ui, |ui| {
-                                        for &(name, choice) in crate::model::MousePassthroughKey::CHOICES {
-                                            ui.selectable_value(key, choice, name);
-                                        }
-                                    }).response
-                            });
-                        });
                         settings_label(ui,crate::tr!("设置页外观", "Settings Appearance"));
                         settings_card(ui,|ui|{
                             use crate::settings_theme::SettingsTheme;
@@ -3042,40 +2805,10 @@ impl App {
                             use crate::model::AutostartState;
                             let enabled=autostart==AutostartState::On;
                             let mut a=enabled;
-                            let hint=if autostart==AutostartState::DisabledByWindows {
-                                crate::tr!("Windows 已禁用此启动项。点击开关前往系统设置。", "Windows has disabled this startup entry. Use the switch to open Windows Settings.")
-                            }else{""};
-                            setting_row(ui,crate::tr!("开机启动", "Start with Windows"),hint,&mut a);
+                            setting_row(ui,crate::tr!("登录时启动", "Launch at Login"),"", &mut a);
                             if a!=enabled{self.pending.push(Cmd::SetAutostart(a));}
                             ui.separator();
                             setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen);
-                            ui.separator();
-                            setting_row(ui,crate::tr!("游戏全屏防误触", "Full-Screen Game Protection"),crate::tr!("识别到同屏全屏游戏时收起岛仔，鼠标经过也不会展开", "Keep Daozai closed while a full-screen game is active on this display."),&mut self.settings.fullscreen_game_guard);
-                            ui.separator();
-                            #[cfg(windows)]
-                            let supported = crate::native::Window::capture_exclusion_supported();
-                            #[cfg(not(windows))]
-                            let supported = false;
-                            #[cfg(all(windows,feature="sdk-material"))]
-                            let material_forced = self.material_capture_forced;
-                            #[cfg(not(all(windows,feature="sdk-material")))]
-                            let material_forced = false;
-                            let mut enabled = self.settings.exclude_from_capture || material_forced;
-                            ui.add_enabled_ui(supported && !material_forced, |ui| {
-                                setting_row(ui, crate::tr!("在截图和录屏中隐藏岛仔", "Hide Daozai from Screen Capture"), crate::tr!("桌面上照常显示，支持的截图和录屏工具会略过岛仔。", "Keep Daozai on your desktop while hiding it from supported capture tools."), &mut enabled);
-                            });
-                            if material_forced {
-                                settings_hint(ui,crate::tr!("材质生效时需隐藏岛仔自身，才能读取它背后的画面。停用材质后恢复原设置。", "The material needs a capture of the desktop behind Daozai. Turning it off restores your original setting."));
-                            } else if enabled != self.settings.exclude_from_capture {
-                                self.capture_exclusion_request = Some(enabled);
-                                self.capture_exclusion_error = None;
-                            }
-                            let error = self.capture_exclusion_error.as_deref()
-                                .or((!supported).then_some(crate::tr!("当前系统不支持在截图和录屏中隐藏岛仔。", "This version of Windows cannot hide Daozai from screen capture.")));
-                            if let Some(error) = error {
-                                ui.add(egui::Label::new(egui::RichText::new(error).size(11.5)
-                                    .color(settings_color(ctx, Color32::from_rgb(238,181,91), Color32::from_rgb(139,88,12)))).wrap());
-                            }
                         });
                         settings_card(ui, |ui| {
                             use crate::model::ExpandSpeed;
@@ -3087,38 +2820,13 @@ impl App {
                                 ];
                                 settings_segmented(ui, &mut self.settings.expand_speed, &speeds, 64.0);
                             });
-                            settings_hint(ui, crate::tr!("调整悬停等待和展开动画，自动避让时也生效。", "Adjust the hover delay and expansion animation, including during auto-avoid."));
-                        });
-                        self.avoidance.settings(ui,&mut self.settings);
-                        #[cfg(windows)]
-                        self.mcp_settings(ui);
-                        ui.add_space(8.0);
-                        settings_card(ui,|ui|{
-                            settings_advanced(ui,"settings-general-advanced",|ui|{
-                                let before=self.settings.render_compat;
-                                setting_row(ui,crate::tr!("兼容渲染（Direct3D 12）", "Compatibility Rendering (Direct3D 12)"),crate::tr!("出现黑框、闪烁或打开设置后崩溃时开启；切换后重启岛仔生效", "Enable if you see black borders, flicker, or crashes when opening settings. Restart Daozai to apply."),&mut self.settings.render_compat);
-                                // 手动关闭后不再显示自动切换的原因；再次开启视为手动开启。
-                                if before!=self.settings.render_compat {self.settings.render_compat_reason.clear();crate::renderer::clear_vulkan_preference();}
-                                if !self.settings.render_compat_reason.is_empty() {settings_hint(ui,&self.settings.render_compat_reason);}
-                            });
-                            // 待重启的提示不折叠，收起「高级」也能看到。
-                            let needs_restart = self.settings.render_compat != self.render_compat_running;
-                            #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            let needs_restart = needs_restart && self.effective_skin() != crate::model::Skin::GlassLens;
-                            if needs_restart {
-                                ui.horizontal(|ui|{
-                                    ui.label(egui::RichText::new(crate::tr!("兼容渲染重启岛仔后生效", "Restart Daozai to apply compatibility rendering.")).size(12.0).color(Color32::from_rgb(230,150,40)));
-                                    if ui.button(crate::tr!("立即重启", "Restart Now")).clicked(){self.pending.push(Cmd::RestartApp);}
-                                });
-                            }
+                            settings_hint(ui, crate::tr!("调整悬停等待时间和展开动画的速度。", "Adjust the hover delay and the speed of the expansion animation."));
                         });
                     }
                     SETTINGS_TAB_APPEARANCE=>{
                         settings_label(ui,crate::tr!("岛体外观", "Island Appearance"));
                         settings_card(ui,|ui|{
                             use crate::model::{self as model,Skin};
-                            #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            let was_lens = self.effective_skin() == Skin::GlassLens;
                             #[cfg(feature="sdk-js")]
                             let plugin_picker=self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Skin,Some(&mut self.settings.skin));
                             #[cfg(not(feature="sdk-js"))]
@@ -3127,36 +2835,12 @@ impl App {
                                 let skins:Vec<(Skin,&str)>=Skin::ALL.iter().map(|s|(*s,s.label())).collect();
                                 settings_control_row_right(ui,crate::tr!("皮肤", "Skin"),|ui|{settings_segmented(ui,&mut self.settings.skin,&skins,64.0);});
                             }
-                            let skin = self.effective_skin();
-                            settings_hint(ui,skin.description());
-                            #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            {
-                                let lens = skin == Skin::GlassLens;
-                                if lens != was_lens {
-                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                                }
-                                if lens {
-                                    settings_hint(ui,crate::tr!(
-                                        "折射使用 Direct3D 12，切换时可能重启岛仔。生效时岛仔会从截图和录屏中隐藏。",
-                                        "Refraction uses Direct3D 12 and may restart Daozai. Daozai is hidden from screenshots and recordings while refraction is active."
-                                    ));
-                                }
-                            }
-                            if skin.is_glass() {
-                                let mut blur=self.settings.glass_blur;
-                                setting_row(ui,crate::tr!("背景模糊", "Background Blur"),crate::tr!("需开启系统“透明效果”；关闭后改为烟熏半透明", "Requires Windows transparency effects. When off, the background is translucent."),&mut blur);
-                                self.settings.glass_blur=blur;
-                            }
-                            #[cfg(all(windows,feature="sdk-js",feature="sdk-material"))]
-                            {
-                                let active=self.material_active_id.as_deref().filter(|_| self.material_capture_forced);
-                                if self.plugins.material_settings(ui,active,self.settings.render_compat) {
-                                    self.settings.render_compat=true;
-                                    self.settings.render_compat_reason.clear();
-                                    self.pending.push(Cmd::RestartApp);
-                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                                }
-                            }
+                            settings_hint(ui,match self.effective_skin() {
+                                Skin::GlassLight=>crate::tr!("浅色半透明背景，搭配深色文字。", "Light translucent background with dark text."),
+                                Skin::GlassDark=>crate::tr!("深色半透明背景，搭配白色文字。", "Dark translucent background with white text."),
+                                Skin::GlassLens=>crate::tr!("深色半透明透镜，展开时边缘收拢。", "A dark translucent lens with edges that taper as the island expands."),
+                                skin=>skin.description(),
+                            });
                             #[cfg(feature="sdk-js")]
                             self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Icon,None);
                             ui.separator();
@@ -3201,11 +2885,13 @@ impl App {
                         settings_card(ui,|ui|{
                             let selected=self.displays.iter().find(|d|d.id==self.settings.display_id);
                             let label=if self.settings.display_id.is_empty(){crate::tr!("跟随主屏", "Primary Display")}else{selected.map_or(crate::tr!("所选屏幕未连接", "Display disconnected"),|d|d.label.as_str())};
-                            settings_control_row(ui,crate::tr!("显示屏", "Display"),56.0,|ui|{
+                            ui.horizontal(|ui|{
+                                // 标题和下拉框选中项使用相同的行高与垂直对齐方式。
+                                ui.add_sized([SETTINGS_LABEL_W,30.0],egui::Label::new(crate::tr!("显示屏", "Display")).halign(egui::Align::LEFT));
                                 egui::ComboBox::from_id_salt("island-display").selected_text(label).width(ui.available_width().min(300.0)).truncate().show_ui(ui,|ui|{
                                     ui.selectable_value(&mut self.settings.display_id,String::new(),crate::tr!("跟随主屏", "Primary Display"));
                                     for display in &self.displays {ui.selectable_value(&mut self.settings.display_id,display.id.clone(),&display.label);}
-                                }).response
+                                });
                             });
                             // 只在所选屏幕断开时说明，平时不占位置。
                             if !self.settings.display_id.is_empty()&&selected.is_none(){settings_hint(ui,crate::tr!("暂时显示在主屏，重新连接所选屏幕后自动恢复。", "Using the primary display until the selected display reconnects."));}
@@ -3236,18 +2922,18 @@ impl App {
                             let position=match offset {0=>crate::tr!("居中", "Centered").to_string(),o if o<0=>format!("{less} {}%",-o),o=>format!("{more} {o}%")};
                             settings_hint(ui,&crate::tr!("当前：{position}。也可以展开后按住日期时间直接拖动。", "Position: {position}. Drag the date and time in the expanded view to move the island.";));
                             ui.separator();
-                            setting_row(ui,crate::tr!("顶栏适配", "Top Bar"),crate::tr!("顶部有菜单栏或任务栏时使用", "Use when a menu bar or taskbar is docked at the top"),&mut self.settings.avoid_top_bar);
+                            setting_row(ui,crate::tr!("菜单栏适配", "Menu Bar"),crate::tr!("选择岛仔与 macOS 菜单栏的位置关系", "Choose how Daozai appears relative to the macOS menu bar"),&mut self.settings.avoid_top_bar);
                             if self.settings.avoid_top_bar {
                                 settings_control_row_right(ui,crate::tr!("显示方式", "Placement"),|ui|{
-                                    settings_segmented(ui,&mut self.settings.top_bar_on_top,&[(false,crate::tr!("避开顶栏", "Below Top Bar")),(true,crate::tr!("岛仔置顶", "Above Top Bar"))],90.0);
+                                    settings_segmented(ui,&mut self.settings.top_bar_on_top,&[(false,crate::tr!("避开顶栏", "Below Menu Bar")),(true,crate::tr!("岛仔置顶", "Above Menu Bar"))],90.0);
                                 });
                                 if self.settings.top_bar_on_top {
-                                    settings_hint(ui,crate::tr!("岛体显示在顶栏上方。", "The island appears above the top bar."));
+                                    settings_hint(ui,crate::tr!("岛仔会覆盖菜单栏。", "Daozai appears over the menu bar."));
                                 } else {
                                     let reserved=crate::display_layout::selected(&self.displays,&self.settings.display_id).map_or(0,|d|{
                                         let b=crate::display_layout::placement_bounds(d,true);(b.top-d.bounds.top).max(0)
                                     });
-                                    settings_hint(ui,&if reserved>0 {crate::tr!("已检测到顶栏，岛体下移 {reserved} 像素。", "Top bar detected. The island moved down {reserved} pixels.";)}else{crate::tr!("未检测到顶栏；没有向系统登记的顶栏可尝试“岛仔置顶”。", "No top bar detected. Choose Above Top Bar for bars Windows does not detect.").to_string()});
+                                    settings_hint(ui,&if reserved>0 {crate::tr!("已为菜单栏留出 {reserved} 点。", "Reserved {reserved} points for the menu bar.";)}else{crate::tr!("当前屏幕未为菜单栏预留空间。", "This display has no space reserved for the menu bar.").to_string()});
                                 }
                             }
                         });
@@ -3359,477 +3045,123 @@ impl App {
                                 ui.label(egui::RichText::new(crate::tr!("当前 {} 项 · 移除条目不会删除原文件", "Items: {} · Removing an item keeps the original file";self.shelf.items.len())).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                                 ui.separator();
                                 setting_row(ui,crate::tr!("记录剪贴板", "Clipboard History"),crate::tr!("在置物架的「剪贴板」里查看最近复制的文字，点一下再次复制", "View and re-copy recent text in the Shelf's Clipboard tab"),&mut self.settings.clipboard_history);
-                                settings_hint(ui,&crate::tr!("本机保存最近 {} 条；密码管理器标记为敏感的内容不会记录。", "Keep the last {} entries on this PC. Items marked as sensitive by password managers are skipped.";crate::clipboard::MAX_RECENT));
+                                settings_hint(ui,&crate::tr!("本机保存最近 {} 条；密码管理器标记为敏感的内容不会记录。", "Keep the last {} entries on this Mac. Items marked as sensitive by password managers are skipped.";crate::clipboard::MAX_RECENT));
                                 if ui.button(crate::tr!("打开剪贴板", "Open Clipboard")).clicked(){self.settings_open=false;self.shelf_tab=1;self.show_page(3);}
                             });
-                            #[cfg(windows)]
-                            settings_card(ui,|ui| self.shelf_api_settings(ui));
                         });
                     }
                     6=>{
-                        let sub=|ui:&mut egui::Ui,title:&str,description:&str,value:&mut bool|{
-                            ui.horizontal(|ui|{ui.add_space(22.0);ui.vertical(|ui|setting_row(ui,title,description,value));});
-                        };
                         settings_label(ui,crate::tr!("提醒", "Alerts"));
                         settings_card(ui,|ui|{
-                            setting_row(ui,crate::tr!("提醒总开关", "Enable Alerts"),crate::tr!("关闭后饮水、专注、待办及聊天软件提醒都不显示", "Show alerts for hydration, focus, tasks, and chat apps"),&mut self.settings.notifications);
-                            // 提醒方式由系统通知和提示音两个设置共同决定。
+                            setting_row(ui,crate::tr!("提醒总开关", "Enable Alerts"),crate::tr!("控制喝水、久坐、专注、待办和日程提醒", "Manage hydration, stand-up, focus, task, and calendar alerts"),&mut self.settings.notifications);
                             ui.separator();
                             ui.add_enabled_ui(self.settings.notifications,|ui|{
-                                let mut mode:u8=if !self.settings.system_notify{0}else if self.settings.sound{2}else{1};
-                                settings_control_row_right(ui,crate::tr!("提醒方式", "Delivery"),|ui|{settings_segmented(ui,&mut mode,&[(0,crate::tr!("仅岛上", "Island Only")),(1,crate::tr!("加系统通知", "Add Windows")),(2,crate::tr!("系统通知 + 声音", "Windows + Sound"))],96.0);});
-                                settings_hint(ui,[crate::tr!("只在岛上提醒，不发送 Windows 系统通知", "Show alerts on the island only"),crate::tr!("同时在 Windows 通知中心留下记录，不响铃", "Also send silent alerts to Windows Notification Center"),crate::tr!("同时发送 Windows 系统通知并播放提示音", "Also send Windows notifications and play a sound")][mode as usize]);
-                                self.settings.system_notify=mode>0;
-                                self.settings.sound=mode==2;
+                                let mut mode=if !self.settings.system_notify{0}else if self.settings.sound{2}else{1};
+                                let modes=[
+                                    (0,crate::tr!("仅岛上", "Island Only")),
+                                    (1,crate::tr!("加系统通知", "Notify")),
+                                    (2,crate::tr!("通知和声音", "With Sound")),
+                                ];
+                                settings_control_row_right(ui,crate::tr!("提醒方式", "Delivery"),|ui|{
+                                    if settings_segmented(ui,&mut mode,&modes,82.0) {
+                                        self.settings.system_notify=mode>0;
+                                        self.settings.sound=mode==2;
+                                    }
+                                });
+                                settings_hint(ui,match mode {
+                                    0=>crate::tr!("只在岛上显示提醒。", "Show alerts only on the island."),
+                                    1=>crate::tr!("同时发送 macOS 通知。", "Also send macOS notifications."),
+                                    _=>crate::tr!("同时发送 macOS 通知，喝水和久坐提醒会播放提示音。", "Also send macOS notifications and play a sound for hydration and stand-up alerts."),
+                                });
                             });
                         });
                         settings_label(ui,crate::tr!("系统提示", "System Alerts"));
                         settings_card(ui,|ui|{
-                            setting_row(ui,crate::tr!("系统状态", "System Status"),crate::tr!("音量、充电、网络和键盘状态", "Volume, charging, network, and keyboard status"),&mut self.settings.system_hud);
-                            ui.add_enabled_ui(self.settings.system_hud,|ui|{
-                                sub(ui,crate::tr!("输入法切换提示", "Input Language Alerts"),crate::tr!("切换中英文或输入语言时，在岛上显示短提示", "Show a brief alert on the island when switching input languages"),&mut self.settings.input_language_hud);
-                            });
-                            ui.separator();
-                            setting_row(ui,crate::tr!("蓝牙设备连接", "Bluetooth Connections"),crate::tr!("连接与断开时提醒", "Show alerts when devices connect or disconnect"),&mut self.settings.bluetooth_notifications);
+                            setting_row(ui,crate::tr!("系统状态", "System Status"),crate::tr!("在岛上提示音量、网络和电源状态变化", "Show volume, network, and power changes on the island"),&mut self.settings.system_hud);
                         });
-                        // 聊天软件：一个软件一行、一个开关；附属选项缩进跟在所属软件下面。
-                        let master=self.settings.notifications;
-                        settings_label(ui,crate::tr!("聊天软件", "Chat Apps"));
-                        if !master {
-                            ui.label(egui::RichText::new(crate::tr!("提醒总开关已关闭，打开后下面的提醒才会生效", "Turn on alerts to receive notifications from the apps below.")).size(12.0).color(Color32::from_rgb(230,150,40)));
-                        }
-                        let mut open_connect=false;
-                        settings_card(ui,|ui|{
-                            ui.add_enabled_ui(master,|ui|{
-                                setting_row(ui,crate::tr!("微信", "WeChat"),crate::tr!("根据任务栏闪动提醒，不读取联系人或聊天正文", "Detects taskbar flashes without reading contacts or messages"),&mut self.settings.wechat_notifications);
-                                if self.settings.wechat_notifications {
-                                    use crate::model::{WechatWakeMethod,KeyCombination};
-                                    ui.horizontal(|ui|{ui.add_space(22.0);ui.vertical(|ui|{
-                                        setting_row(ui,crate::tr!("托盘一键唤起", "Open from the Tray"),crate::tr!("微信缩在托盘时，点提醒直接唤起微信", "Click an alert to open WeChat when it is in the system tray"),&mut self.settings.wechat_tray_open);
-                                        if !self.settings.wechat_tray_open {return;}
-                                        settings_control_row_right(ui,crate::tr!("托盘唤起方式", "Open WeChat"),|ui|{
-                                            settings_segmented(ui,&mut self.settings.wechat_wake_method,&[
-                                                (WechatWakeMethod::Tray,crate::tr!("系统托盘", "System Tray")),
-                                                (WechatWakeMethod::Shortcut,crate::tr!("快捷键优先", "Shortcut First")),
-                                            ],72.0);
-                                        });
-                                        settings_hint(ui,match self.settings.wechat_wake_method {
-                                            WechatWakeMethod::Tray=>crate::tr!("适合微信缩进托盘或同时使用多个账号。Windows 可能会展开隐藏图标。", "Use when WeChat is in the tray or multiple accounts are open. Windows may expand hidden tray icons."),
-                                            WechatWakeMethod::Shortcut=>crate::tr!("适合微信单开且缩进托盘。点击提醒时模拟一次按键，未能唤起时改用系统托盘。", "Use with one WeChat account in the tray. Clicking an alert tries the shortcut first, then the system tray."),
-                                        });
-                                        if self.settings.wechat_wake_method==WechatWakeMethod::Shortcut {
-                                            shortcut_control(ui, &mut self.settings.wechat_wake_shortcut, "Ctrl+Alt+W",
-                                                Some(crate::tr!("清除微信组合键", "Clear WeChat shortcut")));
-                                            settings_hint(ui,crate::tr!("先在岛仔录入组合键，再到微信「设置 → 快捷键」，把「显示/隐藏窗口」设成同一组键。如果微信已占用这组键，请在岛仔点「手动输入」。", "Record the shortcut in Daozai first, then set the same keys for Show/Hide Window in WeChat Settings → Shortcuts. If WeChat already uses those keys, choose Enter manually in Daozai."));
-                                            if !self.settings.wechat_wake_shortcut.trim().is_empty() && KeyCombination::parse(&self.settings.wechat_wake_shortcut).is_none() {
-                                                ui.add(egui::Label::new(egui::RichText::new(crate::tr!("当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字、空格或 F1–F12。", "Using the system tray. Use Ctrl, Alt, or Shift with a letter, number, Space, or F1–F12.")).size(11.5).color(Color32::from_rgb(230,150,40))).wrap());
-                                            }
-                                        }
-                                    });});
-                                }
-                                if master && !self.messenger_status(crate::app::Messenger::Wechat).is_empty(){settings_hint(ui,&self.messenger_status(crate::app::Messenger::Wechat));}
-                                ui.separator();
-                                setting_row(ui,crate::tr!("企业微信", "WeCom"),"",&mut self.settings.wecom_notifications);
-                                setting_row(ui,crate::tr!("飞书", "Feishu"),"",&mut self.settings.feishu_notifications);
-                                setting_row(ui,crate::tr!("钉钉", "DingTalk"),"",&mut self.settings.dingtalk_notifications);
-                                settings_hint(ui,crate::tr!("企业微信、飞书、钉钉需在客户端开启任务栏闪动；点击提醒打开对应窗口。", "Enable taskbar flashing in WeCom, Feishu, or DingTalk. Click an alert to open its window."));
-                                for client in crate::messenger::Messenger::OFFICE {
-                                    if client.enabled(&self.settings) && !self.messenger_status(client).is_empty(){settings_hint(ui,&self.messenger_status(client));}
-                                }
-                                ui.separator();
-                                ui.horizontal(|ui|{
-                                    ui.vertical(|ui|{
-                                        ui.spacing_mut().item_spacing.y=2.0;
-                                        ui.label(egui::RichText::new(crate::tr!("QQ 与其他应用", "QQ and Other Apps")).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
-                                        ui.label(egui::RichText::new(&self.listener_status).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                        if self.settings.read_notifications {
-                                            if ui.button(if self.settings.qq_only{crate::tr!("断开 QQ 通知", "Disconnect QQ")}else{crate::tr!("断开系统通知", "Disconnect Windows Notifications")}).clicked(){self.pending.push(Cmd::DisconnectNotifications);}
-                                        } else if ui.button(crate::tr!("连接…", "Connect…")).clicked(){open_connect=true;}
-                                    });
-                                });
-                                sub(ui,crate::tr!("显示通知正文", "Show Notification Text"),crate::tr!("适用于 QQ、Windows 通知和本机接入；屏幕共享时建议关闭", "Applies to QQ, Windows notifications, and local integrations. Turn off when sharing your screen."),&mut self.settings.notification_preview);
-                                // 收到过通知的应用可能有几十个：默认收起，展开后用可点选的标签排成几行，不再一应用一行。
-                                let before_apps=self.notification_apps.items.clone();
-                                let total=self.notification_apps.items.len();
-                                if total>0 {
-                                    let on_count=self.notification_apps.items.iter().filter(|(_,_,enabled)|*enabled).count();
-                                    ui.horizontal(|ui|{ui.add_space(22.0);ui.vertical(|ui|{
-                                        egui::CollapsingHeader::new(egui::RichText::new(crate::tr!("按应用接收（已开 {on_count} / 共 {total}）", "Apps ({on_count} of {total} enabled)";)).size(12.5)).id_salt("settings-notification-apps").default_open(false).show(ui,|ui|{
-                                            ui.horizontal_wrapped(|ui|{
-                                                ui.spacing_mut().item_spacing=egui::vec2(6.0,6.0);
-                                                for (_,name,enabled) in &mut self.notification_apps.items {
-                                                    if settings_toggle_chip(ui,name,*enabled).clicked(){*enabled=!*enabled;}
-                                                }
-                                            });
-                                            settings_hint(ui,crate::tr!("点选切换；绿色为接收，灰框为不接收。应用会在收到通知后出现在这里。", "Click an app to toggle its notifications. Green means enabled. Apps appear here after sending a notification."));
-                                        });
-                                    });});
-                                }
-                                if before_apps!=self.notification_apps.items{self.notification_apps.save();}
-                            });
-                        });
-                        let connect_id=egui::Id::new("settings-notify-connect");
-                        if open_connect {ctx.data_mut(|d|d.insert_temp(connect_id,true));}
-                        if ctx.data(|d|d.get_temp::<bool>(connect_id)).unwrap_or(false) {
-                            let mut close=false;
-                            let modal=egui::Modal::new(connect_id.with("modal")).frame(settings_modal_frame(ctx)).backdrop_color(Color32::from_black_alpha(110)).show(ctx,|ui|{
-                                ui.set_width(360.0);
-                                settings_apply_style(ui);if settings_modal_title(ui,crate::tr!("连接 QQ 与其他应用", "Connect QQ and Other Apps")){close=true;}
-                                if ui.add_sized([ui.available_width(),30.0],egui::Button::new(crate::tr!("只连接 QQ", "Connect Only QQ"))).clicked(){self.pending.push(Cmd::RequestQqNotifications);close=true;}
-                                settings_hint(ui,crate::tr!("QQ 需开启系统通知；新通知在岛上显示约 4.5 秒，默认隐藏正文。", "Enable Windows notifications in QQ. New alerts appear on the island for about 4.5 seconds, with message text hidden by default."));
-                                ui.add_space(6.0);
-                                if ui.add_sized([ui.available_width(),30.0],egui::Button::new(crate::tr!("连接所有应用通知", "Connect All App Notifications"))).clicked(){self.pending.push(Cmd::RequestNotifications);close=true;}
-                                settings_hint(ui,crate::tr!("只接收 Windows 通知中心可见的内容；应用会在收到通知后出现在列表里。", "Only receives notifications shown in Windows Notification Center. Apps appear in the list after sending a notification."));
-                                ui.add_space(8.0);
-                                if ui.button(crate::tr!("取消", "Cancel")).clicked(){close=true;}
-                            });
-                            if close || modal.should_close() {ctx.data_mut(|d|d.remove::<bool>(connect_id));}
-                        }
-                        #[cfg(windows)]
-                        self.plugin_notice_settings(ui);
                     }
                     7=>{
-                        let mut add_mail=false;
-                        let on=self.settings_feature_header(ui,crate::app::MAIL_PAGE,crate::tr!("新邮件提醒与验证码；岛上歌词模式显示右侧图标", "Mail and verification code alerts, with an icon next to island lyrics"),|_,_|{});
-                        ui.add_enabled_ui(on,|ui|{
-                        settings_label(ui,crate::tr!("设置", "Settings"));
-                        settings_card(ui,|ui|{
-                            setting_row(ui,crate::tr!("仅提醒验证码邮件", "Only Alert for Verification Codes"),crate::tr!("所有邮箱共用。其他邮件静默收进列表，可随时查看。", "Applies to all accounts. Other mail still appears in the inbox."),&mut self.settings.mail_code_only_notifications);
-                            ui.separator();
-                            setting_row(ui,crate::tr!("验证码高亮", "Highlight Verification Codes"),crate::tr!("识别到验证码时在岛上放大显示，点击即复制", "Show a large code on the island. Click to copy."),&mut self.settings.mail_code);
-                            ui.separator();
-                            ui.add_enabled_ui(self.settings.mail_code,|ui|{
-                                setting_row(ui,crate::tr!("避让时弹出验证码", "Show Codes While Hidden"),crate::tr!("自动避让时短暂显示新收到的验证码，点击即可复制", "Briefly show new codes even when the island hides automatically. Click to copy."),&mut self.settings.mail_code_popup);
-                            });
-                            ui.separator();
-                            let sync_before=self.settings.mail_sync_operations;
-                            ui.add_enabled_ui(self.mail.manage.pending.is_empty(),|ui|{
-                                setting_row(ui,crate::tr!("同步邮件操作到邮箱", "Sync Mail Changes"),crate::tr!("已读、删除和恢复同步到邮箱；关闭时只整理岛仔里的记录，切换不会补交之前的操作", "Sync read, delete, and restore actions to your mail server. Changes made while this setting is off stay in Daozai."),&mut self.settings.mail_sync_operations);
-                            });
-                            if sync_before!=self.settings.mail_sync_operations{self.mail_manage_mode_changed();}
-                            ui.separator();
-                            ui.horizontal(|ui|{
-                                ui.vertical(|ui|{
-                                    ui.spacing_mut().item_spacing.y=2.0;
-                                    ui.label(egui::RichText::new(crate::tr!("会议提前", "Meeting Alert Lead Time")).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
-                                    ui.label(egui::RichText::new(crate::tr!("{} 分钟 · 与日程共用", "{} min · Shared with Calendar";self.settings.mail_ics)).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.button(crate::tr!("在日程中设置 ›", "Open Calendar Settings ›")).clicked(){self.settings_tab=8;}});
-                            });
-                            settings_advanced(ui,"settings-mail-advanced",|ui|{
-                                setting_choices(ui,crate::tr!("验证码隐藏", "Hide Codes"),&mut self.settings.mail_code_hide_seconds,[30,60,300],crate::tr!("秒", "s"));
-                                settings_hint(ui,crate::tr!("明确有效时长更短时提前隐藏；隐藏不代表失效，主动查看后 15 秒再次隐藏。", "Codes with a shorter expiration hide sooner. Revealed codes hide again after 15 seconds."));
-                                setting_choices(ui,crate::tr!("检查间隔", "Check Interval"),&mut self.settings.mail_interval,[60,120,300],crate::tr!("秒", "s"));
-                                settings_hint(ui,crate::tr!("支持推送的邮箱实时收信；间隔只用于不支持推送的邮箱。", "Accounts with push get mail in real time. This interval applies to the other accounts."));
-                            });
+                        let on = self.settings_feature_header(ui, crate::app::MAIL_PAGE,
+                            crate::tr!("管理本机保留的邮箱记录", "Manage local mail records"), |_,_| {});
+                        self.mail.form = Default::default();
+                        settings_card(ui, |ui| {
+                            ui.label(egui::RichText::new(crate::tr!("邮箱连接暂不可用", "Mail connections unavailable")).strong());
+                            settings_hint(ui, crate::mail::unavailable_message());
                         });
-                        ui.horizontal(|ui|{
-                            settings_label(ui,crate::tr!("邮箱账号", "Mail Accounts"));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM),|ui|{if ui.button(crate::tr!("＋ 添加邮箱", "＋ Add Account")).clicked(){add_mail=true;}});
-                        });
-                        settings_card(ui,|ui|{
-                            if self.mail.accounts.is_empty(){ui.label(egui::RichText::new(crate::tr!("还没有邮箱。点「＋ 添加邮箱」，保存后自动连接。", "Add a mail account to connect.")).size(12.0).color(settings_color(ctx,Color32::from_gray(195),Color32::from_gray(60))));}
-                            let total=self.mail.accounts.len();
-                            let(mut changed,mut remove,mut test)=(false,None,None);
-                            for i in 0..total{
-                                let(email,provider)=(self.mail.accounts[i].email.clone(),self.mail.accounts[i].provider);
-                                let status=self.mail.status_of(&email).label();
-                                let mut on=self.mail.accounts[i].enabled;
-                                if i>0{ui.separator();}
-                                ui.label(egui::RichText::new(&email).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
-                                ui.label(egui::RichText::new(format!("{} · {}",provider.label(),status)).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
-                                if provider == crate::mail::Provider::Gmail
-                                    && mail_connection_choice(ui, ("mail-account-connection", email.as_str()), &mut self.mail.accounts[i].use_windows_proxy)
-                                {
-                                    changed = true;
-                                    self.mail.note = crate::tr!("{email}：连接方式已更新", "{email}: Connection updated";);
+                        if !self.mail.accounts.is_empty() {
+                            settings_label(ui, crate::tr!("邮箱账号", "Mail Accounts"));
+                            ui.add_enabled_ui(on, |ui| settings_card(ui, |ui| {
+                                let mut remove = None;
+                                for (i, account) in self.mail.accounts.iter().enumerate() {
+                                    if i > 0 { ui.separator(); }
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(&account.email);
+                                        if ui.button(crate::tr!("删除", "Remove")).clicked() { remove = Some(i); }
+                                    });
                                 }
-                                ui.horizontal(|ui|{
-                                    if ui.add_sized([66.0,30.0],egui::Button::new(crate::tr!("测试", "Test"))).clicked(){test=Some(i);}
-                                    if ui.add_sized([66.0,30.0],egui::Button::new(crate::tr!("删除", "Remove"))).clicked(){remove=Some(i);}
-                                    ui.add_space(8.0);
-                                    ui.label(egui::RichText::new(crate::tr!("启用", "Enabled")).size(12.0).color(settings_color(ctx,Color32::from_gray(190),Color32::from_gray(65))));
-                                    if switch(ui,&mut on){self.mail.accounts[i].enabled=on;changed=true;}
-                                });
-                            }
-                            if changed{self.mail_accounts_changed();}
-                            if let Some(i)=remove{
-                                let email=self.mail.accounts[i].email.clone();
-                                let credential=self.mail.accounts[i].credential_key();
-                                self.mail.accounts.remove(i);
-                                crate::mail::secrets::delete(&credential);
-                                self.mail.status.remove(&email.to_ascii_lowercase());
-                                self.mail.note=crate::tr!("{email}：已移除，凭据已从系统凭据管理器删除", "{email}: Account and stored credentials removed";);
-                                self.mail_accounts_changed();
-                            }
-                            if let Some(i)=test{
-                                let account=self.mail.accounts[i].clone();
-                                if let Err(error)=account.endpoint(){
-                                    self.mail.note=error;
-                                }else{
-                                match crate::mail::secrets::load(&account.credential_key()){
-                                    Ok(pass)=>{self.mail.testing=Some(account.email.clone());self.mail.note=crate::tr!("{}：正在测试连接…", "{}: Testing connection…";account.email);self.pending.push(Cmd::MailTest(account,pass));}
-                                    Err(e)=>self.mail.note=format!("{}：{e}",account.email),
+                                if let Some(i) = remove {
+                                    let email = self.mail.accounts.remove(i).email;
+                                    self.mail.status.remove(&email.to_ascii_lowercase());
+                                    self.mail_accounts_changed();
                                 }
-                                }
-                            }
-                                                    if !self.mail.note.is_empty(){ui.add_space(3.0);ui.add(egui::Label::new(egui::RichText::new(&self.mail.note).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75)))).wrap());}
-                        });
-                        });
-                        #[cfg(feature="sdk-js")]
-                        self.plugins.settings(ui,"mail",on);
-                        // 添加邮箱：一次性的长表单放进弹窗，页面上只保留账号列表。
-                        let form_id=egui::Id::new("settings-mail-add");
-                        if add_mail {self.mail.form.open=true;}
-                        if self.mail.form.open {
-                            let mut close=false;
-                            let modal=egui::Modal::new(form_id).frame(settings_modal_frame(ctx)).backdrop_color(Color32::from_black_alpha(110)).show(ctx,|ui|{
-                            ui.set_width(440.0);
-                            settings_apply_style(ui);if settings_modal_title(ui,crate::tr!("添加邮箱", "Add Mail Account")){close=true;}
-                            ui.spacing_mut().item_spacing.y=8.0;
-                            settings_control_row(ui,crate::tr!("邮箱服务", "Provider"),56.0,|ui|{
-                                let width=if crate::locale::is_english(){188.0}else{160.0};
-                                egui::ComboBox::from_id_salt("mail-provider").width(width).selected_text(self.mail.form.provider.label()).show_ui(ui,|ui|{
-                                    for p in crate::mail::Provider::ALL{if ui.selectable_label(self.mail.form.provider==p,p.label()).clicked(){self.mail.form.provider=p;}}
-                                }).response
-                            });
-                            ui.add_space(5.0);
-                            let microsoft=self.mail.form.provider==crate::mail::Provider::Microsoft;
-                            ui.label(egui::RichText::new(if microsoft{crate::tr!("连接微软邮箱", "Connect a Microsoft Account")}else{crate::tr!("获取授权码或专用密码", "Get an app password or authorization code")}).size(12.5).strong());
-                            ui.add(egui::Label::new(egui::RichText::new(self.mail.form.provider.hint()).size(12.0).color(settings_color(ctx,Color32::from_gray(200),Color32::from_gray(55)))).wrap());
-                            let (label,url)=self.mail.form.provider.setup_link();
-                            if !url.is_empty() && ui.link(label).clicked(){self.pending.push(Cmd::OpenUrl(url.into()));}
-                            ui.add_space(8.0);
-                            if self.mail.form.provider==crate::mail::Provider::Custom {
-                                settings_control_row(ui,crate::tr!("IMAP 主机", "IMAP Host"),80.0,|ui|{ui.text_edit_singleline(&mut self.mail.form.custom.host)});
-                                settings_control_row(ui,crate::tr!("TLS 端口", "TLS Port"),80.0,|ui|{ui.add(egui::DragValue::new(&mut self.mail.form.custom.port).range(1..=65535))});
-                                settings_control_row(ui,crate::tr!("登录用户名", "Username"),80.0,|ui|{ui.add(egui::TextEdit::singleline(&mut self.mail.form.custom.username).vertical_align(egui::Align::Center).hint_text(crate::tr!("留空使用邮箱地址", "Leave blank to use your email address")))});
-                            }
-                            if !microsoft{
-                            let input_width=(ui.available_width()-56.0-48.0-2.0*ui.spacing().item_spacing.x).max(100.0);
-                            settings_control_row(ui,crate::tr!("邮箱", "Email"),56.0,|ui|{
-                                ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.mail.form.email).vertical_align(egui::Align::Center).hint_text(crate::tr!("输入邮箱地址", "Enter email address")))
-                            });
-                            let gmail = self.mail.form.provider == crate::mail::Provider::Gmail;
-                            if gmail {
-                                mail_connection_choice(ui, "mail-form-connection", &mut self.mail.form.use_windows_proxy);
-                            }
-                            let target = crate::mail::Account {
-                                custom: (self.mail.form.provider == crate::mail::Provider::Custom).then(|| self.mail.form.custom.clone()),
-                                email: self.mail.form.email.trim().to_owned(),
-                                provider: self.mail.form.provider,
-                                enabled: true,
-                                use_windows_proxy: gmail && self.mail.form.use_windows_proxy,
-                            };
-                            let unsupported=target.requires_microsoft_oauth();
-                            if unsupported{ui.add(egui::Label::new(crate::mail::Provider::Microsoft.hint()).wrap());}
-                            ui.add_enabled_ui(!unsupported,|ui|{
-                            settings_control_row(ui,crate::tr!("授权码", "App Password"),56.0,|ui|{
-                                let field=ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.mail.form.password).vertical_align(egui::Align::Center).password(!self.mail.form.show).hint_text(crate::tr!("输入邮箱授权码", "Enter mail app password")));
-                                if ui.add_sized([48.0,30.0],egui::Button::new(if self.mail.form.show{crate::tr!("隐藏", "Hide")}else{crate::tr!("显示", "Show")})).clicked(){self.mail.form.show=!self.mail.form.show;}
-                                field
-                            });
-                            ui.horizontal(|ui|{
-                                let test = ui.button(crate::tr!("测试连接", "Test Connection")).clicked();
-                                let save = ui.button(crate::tr!("保存并开始监控", "Save and Connect")).clicked();
-                                if test || save {
-                                    let email = target.email.clone();
-                                    if !email.contains('@'){self.mail.note=crate::tr!("请先填邮箱地址", "Enter an email address.").into();}
-                                    else if let Err(error)=target.endpoint(){self.mail.note=error;}
-                                    else if self.mail.form.password.is_empty(){self.mail.note=crate::tr!("请先填授权码（不是邮箱登录密码）", "Enter an app password or authorization code.").into();}
-                                    else if test {
-                                        self.mail.testing=Some(email.clone());
-                                        self.mail.note=crate::tr!("{email}：正在测试连接…", "{email}: Testing connection…";);
-                                        self.pending.push(Cmd::MailTest(target, self.mail.form.password.clone()));
-                                    } else {
-                                        match crate::mail::secrets::save(&target.credential_key(),&self.mail.form.password){
-                                            Ok(())=>{
-                                                if let Some(slot)=self.mail.accounts.iter_mut().find(|a|a.email.eq_ignore_ascii_case(&email)){*slot=target;}else{self.mail.accounts.push(target);}
-                                                self.mail.form.password.clear();
-                                                self.mail.note=crate::tr!("{email}：已保存，正在连接…", "{email}: Saved. Connecting…";);
-                                                self.mail_accounts_changed();
-                                            }
-                                            Err(e)=>self.mail.note=e,
-                                        }
-                                    }
-                                }
-                            });
-                            ui.label(egui::RichText::new(crate::tr!("授权码存储在 Windows 凭据管理器中。", "App passwords are stored in Windows Credential Manager.")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
-                            });
-                            }
-                                                    if !self.mail.note.is_empty(){ui.add_space(3.0);ui.add(egui::Label::new(egui::RichText::new(&self.mail.note).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75)))).wrap());}
-                            });
-                            // 保存后弹窗保持打开，结果和「测试连接」都在这里；用户自己关闭。
-                            if close || modal.should_close() {
-                                self.mail.form.open = false;
-                                self.mail.form.use_windows_proxy = false;
-                            }
+                            }));
                         }
+                        #[cfg(feature="sdk-js")]
+                        self.plugins.settings(ui, "mail", on);
                     }
                     8=>{
                         ui.spacing_mut().item_spacing.y=4.0;
-                        let mut open_add=false;
-                        let on=self.settings_feature_header(ui,crate::app::CALENDAR_PAGE,crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),|_,_|{});
-                        ui.add_enabled_ui(on,|ui|{
-                        settings_label(ui,crate::tr!("设置", "Settings"));
-                        settings_card(ui,|ui|{
-                            setting_row(ui,crate::tr!("自动同步", "Auto Sync"),crate::tr!("每 5 分钟更新日程；关闭后可点「立即同步」", "Refresh events every 5 minutes. You can also sync manually."),&mut self.settings.calendar_auto_sync);
-                            ui.separator();
-                            setting_choices(ui,crate::tr!("会议提前", "Alert Lead"),&mut self.settings.mail_ics,[5,15,30],crate::tr!("分钟", " min"));
-                            settings_hint(ui,crate::tr!("与邮件中的会议邀请共用提醒，同一场会议只提醒一次。", "Calendar and email invitations share one alert per meeting."));
-                        });
-                        #[cfg(feature="sdk-js")] self.plugins.settings(ui,"calendar",on);
-                        settings_label(ui,crate::tr!("日历账号", "Calendar Account"));
-                        let mut import=false;
-                        settings_card(ui,|ui|{
-                        if let Some(cfg)=self.calendar.config.clone(){
-                                let n=self.calendar.events.len();
-                                // 一行：平台图标、名称与状态，右侧立即同步和断开。
-                                ui.horizontal(|ui|{
-                                    let (rect,_)=ui.allocate_exact_size(egui::vec2(28.0,28.0),egui::Sense::hover());
-                                    ui.painter().rect_filled(rect,7.0,Color32::from_rgb(51,112,255));
-                                    ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,cfg.provider.label().chars().next().unwrap_or('日'),egui::FontId::proportional(13.0),Color32::WHITE);
-                                    ui.vertical(|ui|{
-                                        ui.spacing_mut().item_spacing.y=2.0;
-                                        ui.label(egui::RichText::new(crate::tr!("{} · 最后同步 {}", "{} · Last synced {}";cfg.provider.label(),if self.calendar.last_sync.is_empty(){"—".to_string()}else{self.calendar.last_sync.clone()})).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
-                                        let status = if self.calendar.connected {
-                                            if n == 0 && !self.calendar.warning.is_empty() { crate::tr!("● 已连接 · 日程同步不完整", "● Connected · Incomplete sync").into() }
-                                            else { crate::tr!("● 已连接 · 未来 24 小时 {n} 个日程", "● Connected · {n} events in the next 24 hours";) }
-                                        } else if self.calendar.failures == 0 { crate::tr!("● 正在连接…", "● Connecting…").into() }
-                                        else { crate::tr!("● 上次连接失败 · 已知 {n} 个日程", "● Last connection failed · {n} known events";) };
-                                        ui.label(egui::RichText::new(status).size(11.5).color(if self.calendar.connected{settings_color(ctx,Color32::from_rgb(120,220,160),Color32::from_rgb(24,121,64))}else{settings_color(ctx,Color32::from_rgb(240,180,110),Color32::from_rgb(145,89,12))}));
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                        if ui.add_enabled(!self.calendar.testing,egui::Button::new(crate::tr!("断开", "Disconnect"))).clicked(){self.pending.push(Cmd::CalendarForget);}
-                                        if ui.button(crate::tr!("立即同步", "Sync Now")).clicked(){self.calendar.note=crate::tr!("正在同步…", "Syncing…").into();self.calendar.note_error=false;self.pending.push(Cmd::CalendarSync);}
-                                    });
-                                });
-                                if let Some(feed)=self.calendar.feeds.iter().find(|feed|feed.config==cfg) {
-                                    let status=if feed.month.loading {crate::tr!("正在同步本月日程…", "Syncing this month's events…").to_owned()}
-                                        else if !feed.month.error.is_empty(){crate::tr!("本月同步失败：{}", "Monthly sync failed: {}";feed.month.error)}
-                                        else if feed.month.loaded==Some(self.calendar.view.month){crate::tr!("{} {} {} 个日程", "{} · {} · Events: {}";self.calendar.view.month.format("%Y-%m"),if feed.month.warning.is_empty(){crate::tr!("已同步", "Synced")}else{crate::tr!("已读取", "Loaded")},feed.month.events.len())}
-                                        else {String::new()};
-                                    if !status.is_empty(){ui.add(egui::Label::new(egui::RichText::new(status).size(12.0)).wrap());}
-                                    if !feed.month.warning.is_empty(){ui.add(egui::Label::new(egui::RichText::new(crate::tr!("本月部分日程未同步：{}", "Some events this month did not sync: {}";feed.month.warning)).size(12.0).color(settings_color(ctx,Color32::from_rgb(238,181,91),Color32::from_rgb(139,88,12)))).wrap());}
-                                }
-                                if !self.calendar.warning.is_empty(){ui.add(egui::Label::new(egui::RichText::new(crate::tr!("同步提示：{}", "Sync notice: {}";self.calendar.warning)).size(12.0).color(settings_color(ctx,Color32::from_rgb(238,181,91),Color32::from_rgb(139,88,12)))).wrap());}
-                                if !self.calendar.error.is_empty(){
-                                    ui.add(egui::Label::new(egui::RichText::new(&self.calendar.error).size(12.0).color(settings_color(ctx,Color32::from_rgb(240,96,96),Color32::from_rgb(184,34,34)))).wrap());
-                                }
-                                ui.separator();
-                        }else{
-                            ui.label(egui::RichText::new(crate::tr!("还没有连接日历。添加飞书、钉钉等日历，或导入 .ics 文件。", "Connect a calendar such as Feishu or DingTalk, or import an .ics file.")).size(12.0).color(settings_color(ctx,Color32::from_gray(195),Color32::from_gray(60))));
-                        }
-                        ui.horizontal(|ui|{
-                            if ui.button(if self.calendar.config.is_some(){crate::tr!("更换日历", "Change Calendar")}else{crate::tr!("＋ 添加日历", "＋ Add Calendar")}).clicked(){open_add=true;}
-                            if ui.button(crate::tr!("导入 .ics 文件", "Import .ics")).clicked(){import=true;}
-                        });
-                        if !self.calendar.import_note.is_empty(){settings_hint(ui,&self.calendar.import_note);}
-                        });
-                        if import {self.pending.push(Cmd::CalendarImport);}
-                        });
-                        // 添加日历：选平台、填账号、获取方法、导入 .ics 都在弹窗里。
-                        let add_id=egui::Id::new("settings-calendar-add");
-                        if open_add {self.calendar.form.show_add_dialog();}
+                        let on = self.settings_feature_header(ui, crate::app::CALENDAR_PAGE,
+                            crate::tr!("本机日历、日程提醒与 .ics 导入", "Local calendar, event alerts, and .ics imports"), |_,_| {});
                         if self.calendar.form.open {
-                            let mut close=false;
-                            let modal=egui::Modal::new(add_id.with("modal")).frame(settings_modal_frame(ctx)).backdrop_color(Color32::from_black_alpha(110)).show(ctx,|ui|{
-                            ui.set_width(460.0);
-                            ui.spacing_mut().item_spacing.y=6.0;
-                            settings_apply_style(ui);if settings_modal_title(ui,crate::tr!("添加日历", "Add Calendar")){close=true;}
-                            settings_label(ui,crate::tr!("选择日历平台", "Calendar Provider"));
-                            egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(29,29,31),Color32::from_rgb(236,239,244))).corner_radius(8.0).inner_margin(3).show(ui,|ui|{
-                                ui.set_min_width(ui.available_width());
-                                ui.spacing_mut().item_spacing.x=2.0;
-                                // 六个平台分两行：飞书 / 钉钉 / 企业微信，iCloud / CalDAV / Exchange。
-                                let width=((ui.available_width()-4.0)/3.0).max(80.0);
-                                for row in crate::calendar::Provider::ALL.chunks(3){
-                                    ui.horizontal(|ui|{
-                                        for &p in row{
-                                            let selected=self.calendar.form.provider==p;
-                                            let button=egui::Button::new(egui::RichText::new(p.label()).size(13.0).color(if selected{settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))}else{settings_color(ctx,Color32::from_gray(190),Color32::from_gray(65))}))
-                                                .fill(if selected{settings_color(ctx,Color32::from_rgb(81,81,85),Color32::from_rgb(208,217,231))}else{Color32::TRANSPARENT})
-                                                .stroke(egui::Stroke::NONE).corner_radius(6.0);
-                                            let button=ui.add_enabled_ui(!self.calendar.testing,|ui|ui.add_sized([width,30.0],button)).inner;
-                                            let button=match p{
-                                                crate::calendar::Provider::ICloud=>button.on_hover_text(crate::tr!("苹果日历：Apple ID + App 专用密码", "Apple Calendar: Use your Apple ID and an app-specific password")),
-                                                crate::calendar::Provider::Custom=>button.on_hover_text(crate::tr!("任意 CalDAV 日历：Nextcloud、群晖、Fastmail 等", "Any CalDAV calendar, including Nextcloud, Synology, and Fastmail")),
-                                                crate::calendar::Provider::Exchange=>button.on_hover_text(crate::tr!("公司自建或第三方 Exchange 日历（ActiveSync），只读同步", "Read-only sync for company or third-party Exchange calendars (ActiveSync)")),
-                                                _=>button,
-                                            };
-                                            if button.clicked() && !selected{
-                                                self.select_calendar_provider(p);
-                                            }
-                                        }
+                            self.calendar.form.password.clear();
+                            self.calendar.form.dismiss_add_dialog();
+                        }
+                        ui.add_enabled_ui(on, |ui| {
+                            settings_label(ui, crate::tr!("设置", "Settings"));
+                            settings_card(ui, |ui| {
+                                setting_choices(ui, crate::tr!("会议提前", "Alert Lead"), &mut self.settings.mail_ics,
+                                    [5,15,30], crate::tr!("分钟", " min"));
+                            });
+                            #[cfg(feature="sdk-js")]
+                            self.plugins.settings(ui, "calendar", on);
+                            settings_label(ui, crate::tr!("本机日历", "Local Calendar"));
+                            settings_card(ui, |ui| {
+                                settings_hint(ui, crate::tr!("可在本机创建日程、设置提醒或导入 .ics 文件。当前版本暂不支持在线日历同步。",
+                                    "Create local events, set reminders, or import .ics files. This version cannot sync online calendars."));
+                                if let Some(cfg) = &self.calendar.config {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(cfg.provider.label());
+                                        if ui.button(crate::tr!("断开", "Disconnect")).clicked() { self.pending.push(Cmd::CalendarForget); }
                                     });
                                 }
-                            });
-                            if calendar_account_inputs(ui, &mut self.calendar.form, false) {
-                                self.calendar.note=crate::tr!("已从粘贴内容中填入用户名和密码", "Filled in the username and password from the pasted text").into();
-                                self.calendar.note_error=false;
-                            }
-                            ui.add_space(9.0);
-                            if calendar_test_button(ui, self.calendar.testing) {
-                                match calendar_connection_input(&self.calendar.form) {
-                                    Ok(config) => {
-                                        self.calendar.testing = true;
-                                        self.calendar.form.close_after_save = true;
-                                        self.calendar.test_password = self.calendar.form.password.clone();
-                                        self.calendar.note = crate::tr!("正在连接日历…", "Connecting to calendar…").into();
-                                        self.calendar.note_error = false;
-                                        self.pending.push(Cmd::CalendarTest(config, self.calendar.form.password.clone()));
-                                    }
-                                    Err(error) => { self.calendar.note = error; self.calendar.note_error = true; }
+                                if ui.button(crate::tr!("导入 .ics 文件", "Import .ics")).clicked() {
+                                    self.pending.push(Cmd::CalendarImport);
                                 }
-                            }
-                            ui.add_space(5.0);
-                            ui.label(egui::RichText::new(crate::tr!("连接成功后保存，密码存储在 Windows 凭据管理器中。", "After a successful connection, the password is saved in Windows Credential Manager.")).size(11.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
-                            if !self.calendar.note.is_empty(){
-                                ui.add_space(5.0);
-                                let color=if self.calendar.note_error{settings_color(ctx,Color32::from_rgb(255,125,125),Color32::from_rgb(184,34,34))}else{settings_color(ctx,Color32::from_gray(210),Color32::from_gray(55))};
-                                ui.add(egui::Label::new(egui::RichText::new(&self.calendar.note).size(12.0).color(color)).wrap());
-                            }
+                                if !self.calendar.import_note.is_empty() { settings_hint(ui, &self.calendar.import_note); }
                             });
-                            if close || modal.should_close() {self.calendar.form.dismiss_add_dialog();}
-                        }
+                        });
                     }
                     _=>{
                         settings_label(ui,crate::tr!("岛仔 Daozai", "Daozai"));
                         settings_card(ui,|ui|{
-                            ui.horizontal(|ui|{
-                                ui.label(egui::RichText::new(crate::tr!("版本 {}", "Version {}";env!("CARGO_PKG_VERSION"))).size(13.0));
-                                ui.add_space(8.0);
-                                let toggle = ui.add_enabled(crate::updates::AUTO_UPDATE_AVAILABLE, egui::Checkbox::new(
-                                    &mut self.settings.auto_update, crate::tr!("自动更新", "Automatic updates")));
-                                if toggle.changed() {
-                                    self.updates.set_auto_update(self.settings.auto_update);
-                                }
-                                toggle.on_hover_text(crate::tr!("后台下载，从托盘退出岛仔时安装，下次打开即生效。", "Download updates in the background and install when you quit from the tray."))
-                                    .on_disabled_hover_text(crate::tr!("自动更新仅在 Windows 正式版中可用。", "Automatic updates are available in Windows release builds."));
-                                ui.vertical(|ui|self.updates.ui(ui));
-                            });
+                            self.updates.ui(ui);
                             ui.label(egui::RichText::new(crate::tr!("桌面顶部的音乐、专注、提醒与日程小助手。", "Music, focus timers, alerts, and your calendar at the top of your desktop.")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                             ui.horizontal_wrapped(|ui|{
                                 if ui.button(crate::tr!("打开本地数据目录", "Open Data Folder")).clicked(){self.pending.push(Cmd::Open(crate::model::config_dir()));}
-                                if ui.button(crate::tr!("收集诊断", "Collect Diagnostics")).clicked(){
-                                    // 另起 `daozai.exe --collect-diagnostics`：在新窗口里收集，诊断包保存到桌面并自动选中。
-                                    if crate::diagnostics_tool::launch().is_err(){self.say(crate::tr!("无法启动诊断收集，请从开始菜单打开「收集岛仔诊断」", "Could not open diagnostics. Launch Daozai Diagnostics from the Start menu."));}
+                                #[cfg(target_os = "macos")]
+                                if ui.button(crate::tr!("打开诊断目录", "Open Diagnostics Folder")).clicked() {
+                                    self.pending.push(Cmd::Open(crate::model::config_dir().join("diagnostics")));
                                 }
                                 ui.label(egui::RichText::new(crate::tr!("设备图标：Solar Icons · 480 Design", "Device icons: Solar Icons · 480 Design")).size(11.0).color(settings_color(ctx,Color32::from_gray(150),Color32::from_gray(105))));
                                 ui.hyperlink_to("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/");
                             });
                         });
-                        settings_label(ui,crate::tr!("支持作者", "Support the Developer"));
-                        settings_card(ui,|ui|support_author(ui,&mut self.supporters));
+                        settings_label(ui,crate::tr!("支持作者", "Support the Developers"));
+                        support_authors(ui, &mut self.supporters);
                     }
                     }
                 });
-                #[cfg(all(windows,feature="sdk-js"))]
-                if tab==SETTINGS_TAB_PLUGINS && plugin.is_none() && self.plugins.market_visible(ui) {
-                    self.plugins.market_return_top(ui,&_scroll_output);
-                }
             });
             self.avoidance.dialog(ctx,&mut self.settings);
             if before!=format!("{:?}",self.settings){self.settings.save();}
@@ -3843,20 +3175,24 @@ impl App {
 
 /// 收款码只在「支持作者」卡片展开时占用贴图；收起卡片或关闭设置窗口即释放。
 fn release_support_codes(ctx:&egui::Context){
-    ctx.data_mut(|data|for i in 0..2usize {data.remove::<egui::TextureHandle>(egui::Id::new(("support-author-qr",i)));});
+    ctx.data_mut(|data| {
+        data.remove::<SupportAuthor>(egui::Id::new("support-author-open"));
+        for author in SupportAuthor::ALL {
+            for i in 0..2 { data.remove::<egui::TextureHandle>(author.texture_id(i)); }
+        }
+    });
 }
 
 /// 从原图裁出二维码区域 `[x, y, 边长]` 并缩放到 `pixels` 见方。
-fn support_code_image(bytes:&[u8],crop:[f32;3],pixels:u32)->egui::ColorImage {
+fn support_code_image(bytes:&[u8], [x, y, side]: [u32; 3], pixels:u32)->egui::ColorImage {
     let image=image::load_from_memory(bytes).expect("内置收款码图片有效");
-    let side=(crop[2] as u32).min(image.width().saturating_sub(crop[0] as u32)).min(image.height().saturating_sub(crop[1] as u32));
-    let code=image.crop_imm(crop[0] as u32,crop[1] as u32,side,side).resize_exact(pixels,pixels,image::imageops::FilterType::Lanczos3).to_rgba8();
+    let code=image.crop_imm(x, y, side, side).resize_exact(pixels,pixels,image::imageops::FilterType::Lanczos3).to_rgba8();
     egui::ColorImage::from_rgba_unmultiplied([pixels as usize,pixels as usize],code.as_raw())
 }
 
 #[test]
 fn support_codes_are_cropped_small_and_released_when_hidden(){
-    for (bytes,crop) in [(include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0]),(include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0])] {
+    for (bytes,crop) in SupportAuthor::ALL.into_iter().flat_map(SupportAuthor::codes) {
         let image=support_code_image(bytes,crop,360);
         assert_eq!(image.size,[360,360]);
         assert!(image.pixels.len()*4<=600*1024,"每张收款码贴图应小于 0.6MB");
@@ -3866,10 +3202,14 @@ fn support_codes_are_cropped_small_and_released_when_hidden(){
     }
     let ctx=egui::Context::default();
     let _=ctx.run(Default::default(),|ctx|{
-        let texture=ctx.load_texture("qr",egui::ColorImage::new([4,4],Color32::WHITE),Default::default());
-        ctx.data_mut(|data|data.insert_temp(egui::Id::new(("support-author-qr",0usize)),texture));
+        for author in SupportAuthor::ALL {
+            for i in 0..2 {
+                let texture=ctx.load_texture("qr",egui::ColorImage::new([4,4],Color32::WHITE),Default::default());
+                ctx.data_mut(|data|data.insert_temp(author.texture_id(i),texture));
+            }
+        }
     });
-    assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),1);
+    assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),4);
     release_support_codes(&ctx);
     let _=ctx.run(Default::default(),|_|{});
     assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),0,"收起后应释放收款码贴图");

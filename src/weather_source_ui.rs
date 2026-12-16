@@ -292,7 +292,7 @@ impl App {
                     }
                 });
                 self.weather_source.connection_status(ui);
-                settings_hint(ui,crate::tr!("Key 安全保存在 Windows 凭据管理器。", "Your key is stored securely in Windows Credential Manager."));
+                settings_hint(ui,crate::tr!("当前版本可测试连接，暂不支持保存和风天气 Key。", "You can test the connection. This version cannot save a QWeather key."));
                 ui.add_space(4.0);
                 qweather_step(ui,3,crate::tr!("选择城市并启用", "Choose a city and enable"));
                 step_body(ui,|ui|{settings_hint(ui,crate::tr!("在下方「和风城市」搜索并添加城市，然后点「保存并启用」。和风暂不支持自动定位。", "Find and add a city under QWeather cities, then click Save and enable. Choose your location manually."));});

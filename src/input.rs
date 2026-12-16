@@ -20,100 +20,12 @@ pub struct PluginInputState {
     pub method: Option<String>,
 }
 
-#[cfg(all(windows,feature="sdk-js"))]
-impl PluginInputState {
-    pub(crate) fn update(&mut self, previous:Option<State>, current:Option<State>, caps:bool, num:bool, scroll:bool) {
-        (self.caps_lock,self.num_lock,self.scroll_lock)=(caps,num,scroll);
-        let mode=current.and_then(|s|s.native).map(|native|if native {"native"} else {"alphanumeric"});
-        if self.mode.as_deref()!=mode {self.mode=mode.map(str::to_owned);}
-        let identity=|s:State|(s.layout,s.profile);
-        if previous.map(identity)!=current.map(identity) {
-            self.language=current.and_then(|s|s.language());
-            self.method=current.and_then(|s|s.method());
-        }
-    }
-}
 impl State {
-    #[cfg(all(windows,feature="sdk-js"))]
-    fn language(self)->Option<String> {
-        use windows_sys::Win32::Globalization::LCIDToLocaleName;
-        let langid=self.layout as u16;
-        if langid==0 { return None; }
-        let mut name=[0u16;85];
-        let length=unsafe{LCIDToLocaleName(u32::from(langid),name.as_mut_ptr(),name.len() as i32,0)};
-        (length>1).then(||String::from_utf16_lossy(&name[..length as usize-1]))
-    }
-    #[cfg(all(windows,feature="sdk-js"))]
-    fn method(self)->Option<String> {unsafe{
-        use windows::{core::GUID,Win32::{System::Com::{CoCreateInstance,CLSCTX_INPROC_SERVER},UI::{
-            Input::{Ime::ImmGetDescriptionW,KeyboardAndMouse::HKL},
-            TextServices::{CLSID_TF_InputProcessorProfiles,ITfInputProcessorProfiles},
-        }}};
-        if self.layout==0 {return None;}
-        if let Some((class,profile))=self.profile {
-            if let Ok(profiles)=CoCreateInstance::<_,ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles,None,CLSCTX_INPROC_SERVER) {
-                if let Ok(name)=profiles.GetLanguageProfileDescription(&GUID::from_u128(class),self.layout as u16,&GUID::from_u128(profile)) {
-                    if !name.is_empty(){return Some(name.to_string());}
-                }
-            }
-        }
-        let mut name=[0u16;256];
-        let length=ImmGetDescriptionW(HKL(self.layout as _),Some(&mut name)) as usize;
-        (length!=0).then(||String::from_utf16_lossy(&name[..length]))
-    }}
     fn label(self)->&'static str {
         if self.native==Some(false){return "英语";}
         match self.layout&0x3ff {4=>"中文",9=>"英语",17=>"日语",18=>"韩语",_=>"已切换"}
     }
-    #[cfg(windows)]
-    pub fn read()->Option<Self>{Self::read_details(true)}
-    #[cfg(windows)]
-    pub(crate) fn identity()->Option<Self>{Self::read_details(false)}
-    #[cfg(windows)]
-    fn read_details(details:bool)->Option<Self>{unsafe{
-        use windows::Win32::UI::{Input::{Ime::ImmGetDefaultIMEWnd,KeyboardAndMouse::GetKeyboardLayout},WindowsAndMessaging::*};
-        use windows::Win32::Foundation::{LPARAM,WPARAM};
-        let foreground=GetForegroundWindow();if foreground.0.is_null(){return None;}
-        let thread=GetWindowThreadProcessId(foreground,None);
-        let mut info=GUITHREADINFO{cbSize:std::mem::size_of::<GUITHREADINFO>()as u32,..Default::default()};
-        let focus=if GetGUIThreadInfo(thread,&mut info).is_ok()&&!info.hwndFocus.0.is_null(){info.hwndFocus}else{foreground};
-        let layout=GetKeyboardLayout(GetWindowThreadProcessId(focus,None)).0 as usize;
-        let mut native=None;
-        if details && [4,17,18].contains(&(layout&0x3ff)){
-            let ime=ImmGetDefaultIMEWnd(focus);
-            if !ime.0.is_null(){
-                let query=|command:usize|{
-                    let mut value=0usize;
-                    let ok=SendMessageTimeoutW(ime,WM_IME_CONTROL,WPARAM(command),LPARAM(0),SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,30,Some(&mut value));
-                    (ok.0!=0).then_some(value)
-                };
-                // 查询前台输入法线程，避免跨进程获取输入上下文失败。
-                native=query(0x0005).and_then(|open|if open==0{Some(false)}else{query(0x0001).map(|mode|mode&1!=0)});
-            }
-        }
-        let profile=if details{active_profile(layout)}else{None};
-        if GetForegroundWindow()!=foreground{return None;}
-        let current_focus=if GetGUIThreadInfo(thread,&mut info).is_ok()&&!info.hwndFocus.0.is_null(){info.hwndFocus}else{foreground};
-        if current_focus!=focus{return None;}
-        Some(Self{context:(foreground.0 as usize,focus.0 as usize),layout,profile,native})
-    }}
-    #[cfg(not(windows))]
     pub fn read()->Option<Self>{None}
-}
-#[cfg(windows)]
-fn active_profile(layout:usize)->Option<(u128,u128)>{
-    use windows::Win32::{System::Com::{CoInitializeEx,CoCreateInstance,COINIT_APARTMENTTHREADED,CLSCTX_INPROC_SERVER},UI::TextServices::*};
-    thread_local!{static MANAGER:Option<ITfInputProcessorProfileMgr>=unsafe{
-        let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
-        CoCreateInstance(&CLSID_TF_InputProcessorProfiles,None,CLSCTX_INPROC_SERVER).ok()
-    };}
-    MANAGER.with(|manager|unsafe{
-        let mut profile=TF_INPUTPROCESSORPROFILE::default();
-        manager.as_ref()?.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD,&mut profile).ok()?;
-        (profile.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR && profile.langid==layout as u16
-            && (profile.hklSubstitute.0.is_null() || profile.hklSubstitute.0 as usize==layout))
-            .then_some((profile.clsid.to_u128(),profile.guidProfile.to_u128()))
-    })
 }
 pub struct Monitor {last:Option<State>}
 impl Monitor {
@@ -131,14 +43,6 @@ impl Monitor {
         self.last=Some(next);
         (changed&&manual).then(||next.label())
     }
-}
-
-#[cfg(windows)]
-static SWITCH_AT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
-#[cfg(windows)]
-pub(crate) fn switch_recent()->bool {
-    let at=SWITCH_AT.load(std::sync::atomic::Ordering::Relaxed);
-    at!=0 && unsafe{windows::Win32::System::SystemInformation::GetTickCount64()}.saturating_sub(at)<=500
 }
 
 #[derive(Default)]
@@ -173,73 +77,9 @@ impl SwitchKeys {
     fn clear(&mut self){self.pending=None;self.used=true;}
 }
 
-#[cfg(windows)]
-mod shortcuts {
-    use super::*;
-    use std::cell::RefCell;
-    use windows::Win32::{Foundation::{HINSTANCE,LPARAM,LRESULT,WPARAM},System::LibraryLoader::GetModuleHandleW,UI::WindowsAndMessaging::*};
-    thread_local!{static KEYS:RefCell<SwitchKeys>=RefCell::new(SwitchKeys::default());}
-    pub struct Shortcuts(HHOOK);
-    impl Shortcuts {
-        pub fn start()->Option<Self>{unsafe{
-            Some(Self(SetWindowsHookExW(WH_KEYBOARD_LL,Some(on_key),HINSTANCE(GetModuleHandleW(None).ok()?.0),0).ok()?))
-        }}
-        pub fn allows(&self,context:(usize,usize))->bool{KEYS.with(|keys|keys.borrow_mut().allows(context,Instant::now()))}
-        pub fn clear(&self){KEYS.with(|keys|keys.borrow_mut().clear());SWITCH_AT.store(0,std::sync::atomic::Ordering::Relaxed);}
-    }
-    impl Drop for Shortcuts {
-        fn drop(&mut self){unsafe{let _=UnhookWindowsHookEx(self.0);}}
-    }
-    unsafe extern "system" fn on_key(code:i32,wp:WPARAM,lp:LPARAM)->LRESULT{
-        if code==0 {
-            let event=&*(lp.0 as *const KBDLLHOOKSTRUCT);
-            if !event.flags.contains(LLKHF_INJECTED){
-                let down=matches!(wp.0 as u32,WM_KEYDOWN|WM_SYSKEYDOWN);
-                crate::native::click_through_key_changed(event.vkCode, down);
-                let foreground=GetForegroundWindow();
-                let thread=GetWindowThreadProcessId(foreground,None);
-                let mut info=GUITHREADINFO{cbSize:std::mem::size_of::<GUITHREADINFO>()as u32,..Default::default()};
-                let focus=if GetGUIThreadInfo(thread,&mut info).is_ok()&&!info.hwndFocus.0.is_null(){info.hwndFocus}else{foreground};
-                KEYS.with(|keys|{
-                    let mut keys=keys.borrow_mut();keys.key(event.vkCode,down,(foreground.0 as usize,focus.0 as usize),Instant::now());
-                    if keys.pending.is_some(){SWITCH_AT.store(windows::Win32::System::SystemInformation::GetTickCount64(),std::sync::atomic::Ordering::Relaxed);}
-                });
-            }
-        }
-        CallNextHookEx(None,code,wp,lp)
-    }
-}
-#[cfg(windows)]
-pub use shortcuts::Shortcuts;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(windows,feature="sdk-js"))]
-    #[test]
-    fn plugin_state_follows_focus_and_tracks_lock_keys_independently() {
-        let mut public=PluginInputState::default();
-        let mut first=chinese(Some(true));
-        first.profile=None;
-        public.update(None,Some(first),true,false,false);
-        assert_eq!(public.language.as_deref(),Some("zh-CN"));
-        assert_eq!(public.mode.as_deref(),Some("native"));
-        let latin=State{native:Some(false),..first};
-        public.update(Some(first),Some(latin),false,true,true);
-        assert_eq!(public.language.as_deref(),Some("zh-CN"));
-        assert_eq!(public.mode.as_deref(),Some("alphanumeric"));
-        assert_eq!((public.caps_lock,public.num_lock,public.scroll_lock),(false,true,true));
-        let unknown=State{context:(2,22),native:None,..first};
-        public.update(Some(latin),Some(unknown),false,true,false);
-        assert_eq!(public.mode,None);
-        assert_eq!(public.language.as_deref(),Some("zh-CN"));
-        let english=State{layout:0x04090409,..unknown};
-        public.update(Some(unknown),Some(english),true,false,true);
-        assert_eq!(public.language.as_deref(),Some("en-US"));
-        public.update(Some(english),None,true,false,true);
-        assert_eq!((public.language,public.mode,public.method),(None,None,None));
-        assert_eq!((public.caps_lock,public.num_lock,public.scroll_lock),(true,false,true));
-    }
     fn chinese(native:Option<bool>)->State {State{context:(1,11),layout:0xe0200804,profile:Some((1,2)),native}}
     #[test]
     fn shift_changes_between_chinese_and_english_without_changing_the_input_method(){
@@ -363,22 +203,5 @@ mod tests {
         assert!(!keys.allows((2,22),now));assert!(!keys.allows(context,now));
         keys.key(0xa0,true,context,now);keys.key(0xa0,false,(2,22),now);
         assert!(!keys.allows((2,22),now),"切换窗口后释放旧窗口按键不能重新触发提示");
-    }
-    #[cfg(windows)]
-    #[test]
-    fn input_shortcut_listener_can_install_and_remove(){
-        let listener=Shortcuts::start().expect("应能注册输入切换按键监听");
-        assert!(!listener.allows((1,11)));
-        drop(listener);
-    }
-    #[cfg(windows)]
-    #[test]
-    #[ignore="按需核对前台输入法的实际状态，不发送按键或修改输入法设置"]
-    fn live_input_state_probe(){
-        for _ in 0..12{
-            let start=std::time::Instant::now();
-            if let Some(state)=State::read(){println!("layout={:016X} profile={:?} native={:?} read={:?}",state.layout,state.profile.map(|(a,b)|format!("{a:032X}:{b:032X}")),state.native,start.elapsed());}
-            std::thread::sleep(std::time::Duration::from_millis(150));
-        }
     }
 }

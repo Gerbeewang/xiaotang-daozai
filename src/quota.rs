@@ -247,19 +247,21 @@ impl Config {
         let path=claude::code_path();claude::install_code_collector(&path)?;self.import_claude(&path,alias)
     }
     pub(crate) fn connect_claude_desktop(&mut self,alias:&str)->Result<usize,String>{
-        let roaming=std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();let local=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();let mut added=0;let mut found=false;let mut error="请先打开 Claude 桌面版并查看用量".to_string();
-        for path in claude::paths(&roaming,&local){match self.import_claude(&path,alias){Ok(n)=>{added+=n;found=true;},Err(e)=>error=e}}
+        let library=PathBuf::from(std::env::var_os("HOME").ok_or("无法定位用户目录")?).join("Library");
+        let mut added=0;let mut found=false;let mut error="请先打开 Claude 桌面版并查看用量".to_string();
+        for path in claude::paths(&library.join("Application Support"),&library.join("Caches")){match self.import_claude(&path,alias){Ok(n)=>{added+=n;found=true;},Err(e)=>error=e}}
         if found{Ok(added)}else{Err(error)}
     }
     pub fn discover(&mut self)->Discovery {
-        let home=std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+        let home=std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let mut candidates=vec![(Provider::Codex,home.join(".codex/auth.json")),(Provider::Claude,claude::code_path()),(Provider::Kimi,home.join(".kimi/credentials/kimi-code.json")),(Provider::Kimi,home.join(".kimi-code/credentials/kimi-code.json")),(Provider::Kiro,home.join(".aws/sso/cache/kiro-auth-token.json"))];
         if let Some(dir)=std::env::var_os("CODEX_HOME").filter(|s|!s.is_empty()){candidates.push((Provider::Codex,PathBuf::from(dir).join("auth.json")));}
         candidates.extend(self.accounts.iter().filter(|a|matches!(a.provider,Provider::Codex|Provider::Kimi)||(a.provider==Provider::Claude&&a.slot.is_none())).map(|a|(a.provider,a.source.clone())));
         let before=self.accounts.len();
         let mut notes=self.discover_files(&candidates);
-        if let (Some(roaming),Some(local))=(std::env::var_os("APPDATA"),std::env::var_os("LOCALAPPDATA")){
-            for path in claude::paths(Path::new(&roaming),Path::new(&local)){
+        if home.is_absolute(){
+            let library=home.join("Library");
+            for path in claude::paths(&library.join("Application Support"),&library.join("Caches")){
                 if claude::is_desktop(&path){if let Err(error)=self.import_claude(&path,""){notes.push(error);}}
             }
         }
@@ -573,17 +575,7 @@ fn http_agent_with_connect_timeout(timeout:Duration)->ureq::Agent{
     if let Some(proxy)=proxy.and_then(|s|ureq::Proxy::new(s).ok()){builder=builder.proxy(proxy);}
     builder.build()
 }
-#[cfg(not(windows))] pub(crate) fn system_proxy()->Option<String>{None}
-#[cfg(windows)] pub(crate) fn system_proxy()->Option<String>{
-    use windows::{core::w,Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}};
-    let key=w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");let mut enabled=0u32;let mut size=4u32;
-    unsafe{if RegGetValueW(HKEY_CURRENT_USER,key,w!("ProxyEnable"),RRF_RT_REG_DWORD,None,Some((&mut enabled as *mut u32).cast()),Some(&mut size)).is_err() || enabled==0{return None;}}
-    let mut buffer=[0u16;1024];size=(buffer.len()*2) as u32;
-    unsafe{if RegGetValueW(HKEY_CURRENT_USER,key,w!("ProxyServer"),RRF_RT_REG_SZ,None,Some(buffer.as_mut_ptr().cast()),Some(&mut size)).is_err(){return None;}}
-    let text=String::from_utf16_lossy(&buffer[..buffer.iter().position(|v|*v==0).unwrap_or(buffer.len())]);
-    let server=if text.contains('='){text.split(';').find_map(|s|s.trim().strip_prefix("https=")).or_else(||text.split(';').find_map(|s|s.trim().strip_prefix("http=")))?}else{text.trim()};
-    if server.is_empty(){None}else if server.contains("://"){Some(server.into())}else{Some(format!("http://{server}"))}
-}
+pub(crate) fn system_proxy()->Option<String>{None}
 fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
     if account.provider.api_key(){return api::fetch(agent,account);}
     if account.provider==Provider::Claude{return claude::fetch(account).map_err(|e|(e,0));}

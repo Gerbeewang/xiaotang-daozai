@@ -98,8 +98,7 @@ function refresh({pinnedEntry}) {
     h.app.plugins = LocalPlugins::open(records);
     h.app.set_page_visible(PERFORMANCE_PAGE, true);
     h.app.settings.performance_bar = BarStyle::Custom;
-    h.app.settings.performance_temperature = true;
-    h.app.settings.performance_metrics = Metric::ALL.iter().fold(0, |mask, metric| mask | metric.bit()) & !Metric::POWER_MASK;
+    h.app.settings.performance_metrics = Metric::ALL.iter().fold(0, |mask, metric| mask | metric.bit());
     let frame = |h:&mut H, cursor, events| {
         if h.app.side() { side_frame_events(h, cursor, events).hit }
         else { h.cursor=cursor; h.frame(events); h.hit }
@@ -683,8 +682,6 @@ fn plugin_status_pure_canvas_follows_height_and_keeps_bottom_action_clickable() 
     for (id, height, shortcuts, exclude) in [
         ("test.canvas-short-bottom", 48.0, false, true),
         ("test.canvas-tall-bottom", 300.0, true, false),
-        #[cfg(all(windows, feature = "sdk-material"))]
-        ("test.canvas-forced-capture", 110.0, true, false),
     ] {
         let dir = crate::model::config_dir().join(id);
         fs::create_dir_all(&dir).unwrap();
@@ -713,11 +710,6 @@ function action({{action}}) {{ const result=refresh(); result.status.label=actio
         settled(&mut h, id, StatusHealth::Ready);
         h.app.settings.show_page_shortcuts = shortcuts;
         h.app.settings.exclude_from_capture = exclude;
-        #[cfg(all(windows, feature = "sdk-material"))]
-        {
-            // 镜面材质已成功排除岛体时，即使用户选项关闭也会进入敏感值遮挡模式。
-            h.app.material_capture_forced = id == "test.canvas-forced-capture";
-        }
         h.app.show_status_page(id);
 
         let scale = crate::plugin_status_ui::STATUS_CANVAS_SCALE;

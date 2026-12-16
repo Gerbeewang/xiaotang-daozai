@@ -3,17 +3,6 @@ use crate::{model::Settings,paint::Card};
 use eframe::egui;
 use std::collections::HashMap;
 
-#[cfg(windows)]
-pub mod windows;
-#[cfg(windows)]
-mod qq;
-#[cfg(windows)]
-pub(crate) mod desktop;
-#[cfg(windows)]
-pub(crate) mod trust;
-#[cfg(windows)]
-pub use windows::{Runtime,ToastAccounts,TaskbarEvent};
-
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 pub enum Messenger {Wechat,Qq,WeCom,Feishu,DingTalk}
 
@@ -37,8 +26,6 @@ pub struct Adapter {
     pub(crate) enabled:fn(&Settings)->bool,
     pub(crate) tray_enabled:fn(&Settings)->bool,
     pub(crate) paint_icon:fn(&Card<'_>,f32,f32),
-    #[cfg(windows)]
-    pub(crate) native:&'static windows::NativeAdapter,
 }
 
 const WECHAT:Adapter=Adapter{
@@ -46,14 +33,12 @@ const WECHAT:Adapter=Adapter{
     aliases:&["Weixin","Tencent.WeChat","Tencent.Weixin"],display_names:&["微信","WeChat","Weixin"],process_names:&["Weixin.exe","WeChat.exe"],publishers:&["tencent"],
     keep_unidentified:false,dismiss_unread:false,icon_scale:1.0,collapsed_icon_scale:0.85,
     enabled:|settings|settings.wechat_notifications,tray_enabled:|settings|settings.wechat_tray_open,paint_icon:wechat_icon,
-    #[cfg(windows)] native:&crate::wechat::ADAPTER,
 };
 const QQ:Adapter=Adapter{
     client:Messenger::Qq,name:"QQ",capture:Capture::SystemToast,notification_id:"QQ",
     aliases:&[],display_names:&["QQ"],process_names:&["QQ.exe"],publishers:&["tencent"],
     keep_unidentified:true,dismiss_unread:true,icon_scale:1.12,collapsed_icon_scale:0.92,
     enabled:|settings|settings.read_notifications,tray_enabled:|_|true,paint_icon:qq_icon,
-    #[cfg(windows)] native:&qq::ADAPTER,
 };
 
 const WECOM:Adapter=Adapter{
@@ -61,7 +46,6 @@ const WECOM:Adapter=Adapter{
     aliases:&["WeCom","WeWork","Tencent.WeWork"],display_names:&["企业微信","WXWork"],process_names:&["WXWork.exe"],publishers:&["tencent"],
     keep_unidentified:true,dismiss_unread:true,icon_scale:1.0,collapsed_icon_scale:0.85,
     enabled:|settings|settings.wecom_notifications,tray_enabled:|_|true,paint_icon:|c,x,y|crate::calendar_ui::source_icon(c,crate::calendar_ui::Source::Calendar(Some(crate::calendar::Provider::WeCom)),x-10.0,y-10.0,20.0),
-    #[cfg(windows)] native:&desktop::WECOM,
 };
 
 const FEISHU:Adapter=Adapter{
@@ -69,7 +53,6 @@ const FEISHU:Adapter=Adapter{
     aliases:&["com.electron.Feishu"],display_names:&["飞书","Feishu"],process_names:&["Feishu.exe"],publishers:&["beijing feishu technology","bytedance"],
     keep_unidentified:true,dismiss_unread:true,icon_scale:1.0,collapsed_icon_scale:0.85,
     enabled:|settings|settings.feishu_notifications,tray_enabled:|_|true,paint_icon:|c,x,y|crate::calendar_ui::source_icon(c,crate::calendar_ui::Source::Calendar(Some(crate::calendar::Provider::Feishu)),x-10.0,y-10.0,20.0),
-    #[cfg(windows)] native:&desktop::FEISHU,
 };
 
 const DINGTALK:Adapter=Adapter{
@@ -77,7 +60,6 @@ const DINGTALK:Adapter=Adapter{
     aliases:&[],display_names:&["钉钉","DingTalk"],process_names:&["DingTalk.exe"],publishers:&["alibaba","dingtalk"],
     keep_unidentified:true,dismiss_unread:true,icon_scale:1.0,collapsed_icon_scale:0.85,
     enabled:|settings|settings.dingtalk_notifications,tray_enabled:|_|true,paint_icon:|c,x,y|crate::calendar_ui::source_icon(c,crate::calendar_ui::Source::Calendar(Some(crate::calendar::Provider::DingTalk)),x-10.0,y-10.0,20.0),
-    #[cfg(windows)] native:&desktop::DINGTALK,
 };
 
 impl Messenger {
@@ -218,9 +200,6 @@ mod tests {
             let adapter=client.adapter();assert_eq!(adapter.client,client);
             assert_eq!(Messenger::from_notification_id(adapter.notification_id),Some(client));
             assert!(!adapter.process_names.is_empty());
-            #[cfg(windows)]{
-                assert_eq!(adapter.native.taskbar.is_some(),adapter.capture==Capture::Taskbar);
-            }
         }
         assert_eq!(Messenger::from_notification_id(" qq "),Some(Messenger::Qq));
         assert_eq!(Messenger::from_notification_id("Tencent.Weixin"),Some(Messenger::Wechat));

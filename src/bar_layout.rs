@@ -75,16 +75,7 @@ impl From<usize> for ResidentItem {
 }
 
 pub(crate) fn animations_enabled()->bool {
-    #[cfg(windows)] {
-        static ENABLED:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
-        *ENABLED.get_or_init(||{
-            use windows::Win32::{Foundation::BOOL,UI::WindowsAndMessaging::*};
-            let mut enabled=BOOL(1);
-            unsafe {let _=SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,Some((&mut enabled as *mut BOOL).cast()),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));}
-            enabled.as_bool()
-        })
-    }
-    #[cfg(not(windows))] {true}
+    {true}
 }
 
 #[derive(Clone, Debug)]

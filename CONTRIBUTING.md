@@ -1,44 +1,44 @@
-# 参与开发
+# 参与岛仔 Mac 版开发
 
-欢迎反馈兼容性问题、修复 bug 或完善使用说明。提交较大的功能前，先开 Issue 说明具体场景与预期行为。
-
-有新功能、已有分支或 PR 想迁成插件，可从[插件作者入门与 PR 迁移](docs/plugins/author-guide.md)开始。
+欢迎在 [Gerbeewang/xiaotang-daozai](https://github.com/Gerbeewang/xiaotang-daozai) 反馈问题或提交改进。报告问题时，请附上岛仔版本、macOS 版本、芯片型号和复现步骤。遇到显示问题时，请说明屏幕数量、缩放设置及小岛所在的屏幕。
 
 ## 本地开发
 
-安装 Rust stable、Visual Studio C++ 构建工具和 Windows SDK，克隆仓库后运行：
+在 Apple 芯片 Mac 上安装 Xcode 命令行工具和 Rust stable。进入仓库根目录后，在当前终端为开发实例指定临时数据目录，避免覆盖日常使用的数据。
 
-```powershell
-cargo build --locked --bin daozai
-cargo test --locked --all-targets --features record -- --test-threads=1
-```
-
-为开发实例指定独立目录，避免覆盖日常使用数据：
-
-```powershell
-$env:DAOZAI_DATA_DIR = Join-Path $env:TEMP 'daozai-development'
+```sh
+export DAOZAI_DATA_DIR="$(mktemp -d)"
+cargo test --locked --lib --bin daozai -- --test-threads=1
 cargo run --locked --bin daozai
 ```
 
-常规测试使用合成数据。带 `#[ignore]` 的真实账号测试或截图导出测试须按需要显式运行；不要在公共 CI 中连接私人账号。
+常规测试使用合成数据。需要真实账号或导出截图的测试请单独在本机运行，不要在公共 CI 中连接私人账号。
+
+需要验证安装包时，运行 `bash scripts/package-macos.sh`，然后在 `dist/` 下查看生成的 DMG。
+
+## 发布 Mac 版
+
+同步更新 `Cargo.toml`、`Cargo.lock` 和更新记录。在 `main` 的发布提交上打 `v主版本.次版本.修订号` 标签，将打包脚本生成的 DMG 作为同一标签的 GitHub Release 附件上传。保留文件名格式，例如 `Daozai-0.6.78-macos-arm64.dmg`，以便应用匹配版本和架构。
+
+确认附件上传完整后，将正式版标记为 Latest。草稿和预发布版不会被「检查更新」选中。发布后可运行以下测试验证公开的更新地址和安装包。
+
+```sh
+cargo test --locked --lib updates::tests::live_update_check -- --ignored --exact --nocapture
+```
 
 ## 代码导航
 
-| 目录／文件 | 内容 |
+| 目录或文件 | 内容 |
 | --- | --- |
-| `src/main.rs` | Windows 外壳、系统状态和后台服务衔接 |
-| `src/app.rs`、`src/pages.rs` | 状态与主界面 |
-| `src/calendar.rs`、`src/calendar_ui.rs` | CalDAV、重复日程、月历与列表 |
-| `src/mail.rs`、`src/mail_reader.rs` | IMAP、MIME、验证码与邮件阅读 |
-| `src/quota*.rs` 及 provider 模块 | AI 额度与连接 |
-| `src/native.rs`、`src/system.rs` | 原生窗口、输入、拖放和系统事件 |
-| `src/ui_tests.rs` | 无窗口交互与布局回归测试 |
-| `src/bin/daozai-record` | 合成数据演示与软件渲染器 |
-| `vendor/` | 少量必要的上游补丁，见依赖说明 |
-| `installer/`、`scripts/` | 安装、卸载与打包 |
+| `src/main.rs`、`src/macos_shell.rs`、`src/macos/` | 应用入口、原生窗口与系统交互 |
+| `src/app.rs`、`src/pages.rs` | 应用状态与主界面 |
+| `src/performance/macos.rs`、`src/performance_ui.rs` | 系统性能采集与显示 |
+| `src/updates.rs` | 版本检查 |
+| `src/ui_tests.rs` | 界面交互与布局回归测试 |
+| `scripts/package-macos.sh` | 构建应用与 DMG |
 
 ## 提交要求
 
-修 bug 时提供能复现的测试；界面变更附不含私人信息的截图。保持改动聚焦，不把个人配置、授权码、Cookie、编译产物或真实账号数据提交到仓库。
+修复问题时请提供能复现的测试，界面变更请附上已遮挡私人信息的截图。不要提交个人配置、授权码、Cookie、编译产物或真实账号数据。
 
-源码贡献按仓库 MIT 许可提交；第三方素材须同时提交准确的来源与许可声明。不要修改或移除 vendored 依赖的原始版权声明。
+源码贡献沿用仓库的 [MIT 许可](LICENSE)。第三方素材请注明来源和许可，保留第三方依赖的原始版权声明。

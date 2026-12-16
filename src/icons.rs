@@ -23,13 +23,11 @@ impl Cache {
     fn start(&mut self,ctx:egui::Context,load:impl Fn(&Path)->Loaded+Send+'static){
         let(tx,requests)=mpsc::sync_channel::<PathBuf>(8);let(results,rx)=mpsc::sync_channel(8);
         std::thread::Builder::new().name("daozai-thumbnails".into()).spawn(move||{
-            #[cfg(windows)] let initialized=unsafe{windows::Win32::System::Com::CoInitializeEx(None,windows::Win32::System::Com::COINIT_APARTMENTTHREADED).is_ok()};
             while let Ok(path)=requests.recv(){
                 let preview=load(&path);
                 if results.send((path,preview)).is_err(){break;}
                 ctx.request_repaint();
             }
-            #[cfg(windows)] if initialized{unsafe{windows::Win32::System::Com::CoUninitialize();}}
         }).ok();
         self.worker=Some((tx,rx));
     }
@@ -69,155 +67,6 @@ fn preview_image(width:usize,height:usize,pixels:Vec<u8>)->Option<ColorImage>{
     Some(ColorImage::from_rgba_premultiplied([image.width()as usize,image.height()as usize],image.as_raw()))
 }
 
-#[cfg(windows)]
-fn file_icon(path: &Path, is_dir: bool) -> Option<ColorImage> {
-    use windows::Win32::UI::Shell::{SIIGBF_ICONONLY,SIIGBF_RESIZETOFIT,SIIGBF_BIGGERSIZEOK};
-    if !path.exists() {
-        return None;
-    }
-    let flags=if is_dir{SIIGBF_ICONONLY}else{SIIGBF_RESIZETOFIT|SIIGBF_BIGGERSIZEOK};
-    if let Some((w, h, px)) = thumbnail(path, 96, flags) {
-        return preview_image(w,h,px);
-    }
-    shell_icon(path)
-}
-
-#[cfg(windows)]
-fn thumbnail(path: &Path, size: i32, flags: windows::Win32::UI::Shell::SIIGBF) -> Option<(usize, usize, Vec<u8>)> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::SIZE;
-    use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, HGDIOBJ,
-    };
-    use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, SHCreateItemFromParsingName,
-    };
-
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    unsafe {
-        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
-        let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
-        let mut bm = BITMAP::default();
-        let got = GetObjectW(
-            HGDIOBJ(hbmp.0),
-            std::mem::size_of::<BITMAP>() as i32,
-            Some(&mut bm as *mut BITMAP as *mut core::ffi::c_void),
-        );
-        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        if got == 0 || w <= 0 || h <= 0 || w > 1024 || h > 1024 {
-            let _ = DeleteObject(HGDIOBJ(hbmp.0));
-            return None;
-        }
-        let mut bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        let dc = GetDC(None);
-        let lines = GetDIBits(dc, hbmp, 0, h as u32, Some(px.as_mut_ptr() as *mut core::ffi::c_void), &mut bmi, DIB_RGB_COLORS);
-        ReleaseDC(None, dc);
-        let _ = DeleteObject(HGDIOBJ(hbmp.0));
-        if lines == 0 {
-            return None;
-        }
-        // BGRA（预乘）→ RGBA；JPEG 之类的缩略图 alpha 全 0，当作不透明
-        let opaque = px.chunks_exact(4).all(|p| p[3] == 0);
-        for p in px.chunks_exact_mut(4) {
-            p.swap(0, 2);
-            if opaque {
-                p[3] = 255;
-            }
-        }
-        Some((w as usize, h as usize, px))
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn shell_icon(path: &Path) -> Option<ColorImage> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
-    };
-    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
-    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL};
-
-    const SIZE: i32 = 32;
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    let mut info = SHFILEINFOW::default();
-    let ok = unsafe {
-        SHGetFileInfoW(
-            PCWSTR(wide.as_ptr()),
-            Default::default(),
-            Some(&mut info),
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
-        )
-    };
-    if ok == 0 || info.hIcon.is_invalid() {
-        return None;
-    }
-    let icon = info.hIcon;
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let rgba = unsafe {
-        let dc = CreateCompatibleDC(None);
-        if dc.is_invalid() {
-            let _ = DestroyIcon(icon);
-            return None;
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIZE,
-                biHeight: -SIZE, // 自上而下
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
-        let mut out = None;
-        if let Ok(bmp) = bmp {
-            if !bits.is_null() {
-                let old = SelectObject(dc, HGDIOBJ(bmp.0));
-                let _ = DrawIconEx(dc, 0, 0, icon, SIZE, SIZE, 0, None, DI_NORMAL);
-                SelectObject(dc, old);
-                // 图标是 32 位 BGRA（直通 alpha）
-                let n = (SIZE * SIZE) as usize;
-                let src = std::slice::from_raw_parts(bits as *const u8, n * 4);
-                out = Some(src.to_vec());
-            }
-            let _ = DeleteObject(HGDIOBJ(bmp.0));
-        }
-        let _ = DeleteDC(dc);
-        let _ = DestroyIcon(icon);
-        out
-    };
-    let mut src = rgba?;
-    // BGRA -> RGBA
-    for px in src.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    let img = ColorImage::from_rgba_unmultiplied([SIZE as usize, SIZE as usize], &src);
-    Some(img)
-}
-
-#[cfg(not(windows))]
 fn file_icon(_path: &Path, _is_dir: bool) -> Option<ColorImage> {
     None
 }
@@ -226,29 +75,6 @@ fn file_icon(_path: &Path, _is_dir: bool) -> Option<ColorImage> {
 mod tests {
     use super::*;
     use std::time::{Duration,Instant};
-    #[cfg(windows)]
-    #[test]
-    fn folders_use_system_icons_and_images_keep_content_thumbnails(){
-        use windows::Win32::System::Com::{CoInitializeEx,CoUninitialize,COINIT_APARTMENTTHREADED};
-        use windows::Win32::UI::Shell::{SIIGBF_ICONONLY,SIIGBF_RESIZETOFIT,SIIGBF_BIGGERSIZEOK};
-        let initialized=unsafe{CoInitializeEx(None,COINIT_APARTMENTTHREADED).is_ok()};
-        let dir=std::env::temp_dir().join(format!("daozai-folder-icons-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir(&dir).unwrap();
-        let picture=dir.join("preview.png");
-        image::RgbaImage::from_pixel(80,40,image::Rgba([230,70,40,255])).save(&picture).unwrap();
-        let cases=[(&dir,SIIGBF_ICONONLY),(&picture,SIIGBF_RESIZETOFIT|SIIGBF_BIGGERSIZEOK)];
-        let previews:Vec<_>=cases.into_iter().map(|(path,flags)|{
-            let (w,h,pixels)=thumbnail(path,96,flags).unwrap();
-            (load_preview(path).image.unwrap(),preview_image(w,h,pixels).unwrap())
-        }).collect();
-        std::fs::remove_file(&picture).unwrap();std::fs::remove_dir(&dir).unwrap();
-        if initialized{unsafe{CoUninitialize();}}
-        for ((actual,expected),kind) in previews.into_iter().zip(["文件夹系统图标","图片内容缩略图"]){
-            assert!(actual.size[0]<=96&&actual.size[1]<=96,"{kind}不能上传大图");
-            assert_eq!(actual.size,expected.size,"{kind}尺寸不符");
-            assert!(actual.pixels==expected.pixels,"{kind}应使用对应的系统图像");
-        }
-    }
 
     #[test]
     fn oversized_shell_thumbnails_are_reduced_before_upload(){

@@ -323,17 +323,6 @@ impl<'a> Card<'a> {
         (h, p)
     }
 
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub(crate) fn material_circle_with_role(&self, response: &Response, x: f32, y: f32, radius: f32, role: crate::material::ControlRole) {
-        self.material_control(response, self.rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, role);
-    }
-
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub(crate) fn material_control(&self, response: &Response, rect: Rect, radius: f32, role: crate::material::ControlRole) {
-        if self.live {
-            crate::material::control(response.id, rect.intersect(self.painter.clip_rect()), radius * self.s, role);
-        }
-    }
 }
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -464,16 +453,12 @@ pub(crate) fn material_capsule<'a>(
     base: Color32,
     hover: Color32,
     glass: Option<(bool, f32, f32)>,
-    #[cfg(all(windows, feature = "sdk-material"))] role: crate::material::ControlRole,
 ) -> (Response, Card<'a>) {
     let glass = glass.map(|(gpu, level, boost)| (gpu && c.live, level, boost));
     let (response, inner) = match glass {
         Some((true, _, _)) => {
             let response = c.hit(x, y, w, h, id);
             let (hover, press) = c.hover_t(&response);
-            #[cfg(all(windows, feature = "sdk-material"))]
-            let scale = crate::material::control_scale(c.ui.ctx(), response.id).unwrap_or(1.0 + 0.14 * press);
-            #[cfg(not(all(windows, feature = "sdk-material")))]
             let scale = 1.0 + 0.14 * press;
             let inner = c.scaled(x + w * 0.5, y + h * 0.5, scale);
             if hover > 0.01 {
@@ -486,12 +471,6 @@ pub(crate) fn material_capsule<'a>(
         Some((false, level, hover_boost)) => glass_capsule(c, x, y, w, h, id, level, hover_boost),
         None => capsule(c, x, y, w, h, id, base, hover),
     };
-    #[cfg(all(windows, feature = "sdk-material"))]
-    match glass {
-        Some((true, _, _)) => c.material_control(&response, c.rect(x, y, w, h), h * 0.5, role),
-        None => inner.material_control(&response, inner.rect(x, y, w, h), h * 0.5, role),
-        _ => {}
-    }
     (response, inner)
 }
 
@@ -1029,7 +1008,6 @@ pub fn file_glyph(c: &Card, kind: FileKind, cx: f32, cy: f32, size: f32) {
 }
 
 const YELLOW_SOFT: Color32 = Color32::from_rgb(255, 214, 92);
-
 
 // 时段文字弱化，数字保持原有字号与字重。
 fn clock_parts(text: &str) -> (&str, &str, bool) {

@@ -257,13 +257,13 @@ pub(crate) fn duration_text(secs:u64)->String {
 }
 fn reading_age(reading:&BatteryReading)->String {
     let secs=match reading.source {
-        BatterySource::Windows=>reading.observed.saturating_duration_since(reading.value_since).as_secs(),
+        BatterySource::System=>reading.observed.saturating_duration_since(reading.value_since).as_secs(),
         _=>reading.observed.elapsed().as_secs(),
     };
     let age=duration_text(secs);
     match reading.source {
-        BatterySource::Windows if secs==0=>crate::tr!("刚读到", "Just read").into(),
-        BatterySource::Windows=>crate::tr!("读数已保持 {age}", "Reading unchanged for {age}";),
+        BatterySource::System if secs==0=>crate::tr!("刚读到", "Just read").into(),
+        BatterySource::System=>crate::tr!("读数已保持 {age}", "Reading unchanged for {age}";),
         _=>crate::tr!("{age}前读取", "Read {age} ago";),
     }
 }

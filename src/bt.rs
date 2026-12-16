@@ -3,27 +3,9 @@ mod state;
 pub use state::{AirPodsBattery,Device,DeviceKind,BatterySource,BatteryReading,FRESH_FOR};
 
 mod bas;
-#[cfg(any(windows,test))]
+#[cfg(test)]
 mod airpods;
 pub mod compat;
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-mod receivers;
-#[cfg(windows)]
-pub(crate) mod halo_component;
-#[cfg(windows)]
-mod halo_worker;
-#[cfg(windows)]
-mod usb_battery;
-#[cfg(all(windows, test))]
-pub(crate) use usb_battery::native_receiver_fixture;
-#[cfg(windows)]
-mod usb_battery_protocols;
-#[cfg(windows)]
-mod usb_hid;
-#[cfg(windows)]
-mod xbox;
 pub(crate) use state::XboxBattery;
 
 /// 识别顺序：具体型号词 → 通用名称词 → 蓝牙类别码 → 兜底名称词。
@@ -106,19 +88,10 @@ fn device_kind(name: &str, classic: bool, class: Option<u32>) -> DeviceKind {
     }
 }
 
-
 /// 释放服务会唤醒后台线程并取消未完成的蓝牙读取。
 pub struct Service {
     pub rx: std::sync::mpsc::Receiver<Vec<Device>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(windows)]
-    airpods_active: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-}
-#[cfg(windows)]
-impl Service {
-    pub fn set_airpods_active(&self, active:bool) {
-        if let Some(flag)=&self.airpods_active {flag.store(active,std::sync::atomic::Ordering::Relaxed);}
-    }
 }
 impl Drop for Service {
     fn drop(&mut self) {self.stop.store(true,std::sync::atomic::Ordering::Relaxed);}
@@ -126,27 +99,12 @@ impl Drop for Service {
 pub fn spawn(store:compat::Store)->Service {
     let (tx,rx)=std::sync::mpsc::sync_channel(1);
     let stop=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    #[cfg(windows)] {
-        let stopped=stop.clone();
-        let airpods_active=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let active=airpods_active.clone();
-        let _=std::thread::Builder::new().name("daozai-bluetooth".into()).spawn(move||windows::run(tx,stopped,store,active));
-        Service{rx,stop,airpods_active:Some(airpods_active)}
-    }
-    #[cfg(not(windows))] {
+    {
         let _=(tx,store);
         Service{rx,stop}
     }
 }
 
-#[cfg(windows)]
-pub fn spawn_receivers(store:compat::Store,wake:impl Fn()+Send+'static)->Service {
-    let (tx,rx)=std::sync::mpsc::sync_channel(1);
-    let stop=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stopped=stop.clone();
-    let _=std::thread::Builder::new().name("daozai-usb-receivers".into()).spawn(move||receivers::run(tx,stopped,store,wake));
-    Service{rx,stop,airpods_active:None}
-}
 #[cfg(test)]
 mod tests {
     use super::*;

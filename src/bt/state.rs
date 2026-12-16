@@ -16,9 +16,9 @@ impl DeviceKind {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BatterySource {Windows,Gatt,UsbReceiver,AirPods}
+pub enum BatterySource {System,Gatt,UsbReceiver,AirPods}
 impl BatterySource {
-    pub fn label(self)->&'static str {match self {Self::Windows=>crate::tr!("Windows 设备电量", "Windows device battery"),Self::Gatt=>crate::tr!("蓝牙电池服务", "Bluetooth Battery Service"),Self::UsbReceiver=>crate::tr!("2.4G 接收器", "2.4 GHz receiver"),Self::AirPods=>crate::tr!("AirPods 蓝牙广播", "AirPods broadcast")}}
+    pub fn label(self)->&'static str {match self {Self::System=>crate::tr!("系统设备电量", "System device battery"),Self::Gatt=>crate::tr!("蓝牙电池服务", "Bluetooth Battery Service"),Self::UsbReceiver=>crate::tr!("2.4G 接收器", "2.4 GHz receiver"),Self::AirPods=>crate::tr!("AirPods 蓝牙广播", "AirPods broadcast")}}
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -95,10 +95,6 @@ impl Device {
 #[derive(Clone,Debug)]
 pub(super) struct Endpoint {
     pub id:String,pub address:Option<String>,pub container:Option<String>,pub name:String,pub kind:DeviceKind,pub ble:bool,
-    #[cfg(windows)]
-    pub airpods_model:Option<u16>,
-    #[cfg(windows)]
-    pub paired_address_type:Option<windows::Devices::Bluetooth::BluetoothAddressType>,
 }
 impl Endpoint {
     fn aliases(&self)->BTreeSet<String> {
@@ -149,7 +145,7 @@ impl State {
             if !entry.connected {
                 self.generation+=1;entry.session=self.generation;
                 // 重连后须重新取值，同一个 Windows 缓存值仍沿用首次观察时间。
-                entry.readings.retain(|r|r.value.source==BatterySource::Windows);
+                entry.readings.retain(|r|r.value.source==BatterySource::System);
                 for r in &mut entry.readings {r.active=false;}
             }
             // 同一轮按端点 ID 排序，优先使用首个端点的名称。
@@ -167,8 +163,6 @@ impl State {
         self.entries.retain(|e|e.connected||now.saturating_duration_since(e.last_seen)<Duration::from_secs(600));
         self.endpoints=endpoints;
     }
-    #[cfg(windows)]
-    pub fn endpoints(&self)->&[Endpoint] { &self.endpoints }
 
     pub fn targets(&self)->Vec<Target> {
         self.endpoints.iter().filter_map(|endpoint|{
@@ -201,7 +195,7 @@ fn merge_reading(readings:&mut Vec<SourceReading>,mut reading:SourceReading) {
         return;
     };
     if reading.value.observed<=old.value.observed {return;}
-    if reading.value.source==BatterySource::Windows&&old.value.percent==reading.value.percent {
+    if reading.value.source==BatterySource::System&&old.value.percent==reading.value.percent {
         reading.value.value_since=old.value.value_since.min(reading.value.value_since);
     }
     *old=reading;

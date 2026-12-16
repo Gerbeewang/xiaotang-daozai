@@ -4,8 +4,6 @@
 use crate::anim::{self, lerp, smoothstep, Spring};
 use crate::app::{App, Cmd, Env, Phase};
 use crate::mail;
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use crate::paint::{self, capsule, mix, Card, H};
 use crate::smtc::Transport;
 use crate::theme::{self, size, W};
@@ -154,15 +152,6 @@ impl App {
             _=>np.position,
         });
         let frac=if np.duration>0.0 {(position/np.duration).clamp(0.0,1.0) as f32}else{0.0};
-        #[cfg(all(windows, feature = "sdk-material"))]
-        if has && np.duration>0.0 {
-            let x=bx+bw*frac;
-            if glass_gpu {
-                c.material_control(&bar,c.rect(x-14.0,by-10.0,28.0,20.0),10.0,ControlRole::Seek);
-            } else if !glassy {
-                c.material_circle_with_role(&bar,x,by,4.5,ControlRole::Seek);
-            }
-        }
         let (time_y,time_size,right)=if with_lyrics {(100.0,10.0,220.0)}else{(97.0,15.0,375.0)};
         c.text(44.0,time_y,&mmss(position),time_size,W::Regular,tc,H::Left);
         let remaining=if has && np.duration<=0.0{"--:--".into()}else{format!("-{}",mmss((np.duration-position).max(0.0)))};
@@ -200,15 +189,11 @@ impl App {
 
         let y=118.0;
         let ic=if has {theme::WHITE}else{Color32::from_rgb(88,88,92)};
-        let btn=|x:f32,w:f32,id:&str,enabled:bool,#[cfg(all(windows, feature = "sdk-material"))] role:ControlRole| {
+        let btn=|x:f32,w:f32,id:&str,enabled:bool,| {
             let response=c.hit(x-w/2.0,y-12.0,w,24.0,id);
             let (hover,pressed)=c.hover_t(&response);
             let lens_enabled=enabled || (glassy && has);
             let radius=if glassy {11.5}else{12.5};
-            #[cfg(all(windows, feature = "sdk-material"))]
-            if lens_enabled && (!glassy || glass_gpu) {
-                c.material_circle_with_role(&response,x,y,radius,role);
-            }
             let card=c.scaled(x,y,if glassy {self.glass_control_scale(&response,pressed)}else{1.0-0.1*pressed});
             if lens_enabled && glassy && !glass_gpu {
                 paint::glass_disc(&card,x,y,radius,0.16+hover*0.74);
@@ -219,15 +204,15 @@ impl App {
             }
             (response,card)
         };
-        let (lyrics_button,lyrics_card)=btn(74.0,26.0,"m-lyr",has,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Lyric);
+        let (lyrics_button,lyrics_card)=btn(74.0,26.0,"m-lyr",has,);
         lyrics_card.text(74.0,y+5.0,crate::tr!("词", "Lyrics"),14.0,W::Semibold,if !has {ic}else if self.show_lyrics {theme::WHITE}else{theme::GRAY},H::Center);
-        let (previous,previous_card)=btn(162.0,30.0,"m-prev",has,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Prev);
+        let (previous,previous_card)=btn(162.0,30.0,"m-prev",has,);
         paint::skip(&previous_card,162.0,y,-1.0,ic);
-        let (play,play_card)=btn(210.5,30.0,"m-play",has,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Play);
+        let (play,play_card)=btn(210.5,30.0,"m-play",has,);
         paint::play_pause(&play_card,211.0,y,if glassy {12.5}else{15.0},playing_t,ic);
-        let (next,next_card)=btn(258.0,30.0,"m-next",has,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Next);
+        let (next,next_card)=btn(258.0,30.0,"m-next",has,);
         paint::skip(&next_card,258.0,y,1.0,ic);
-        let (volume_button,volume_card)=btn(367.0,26.0,"m-volume",has&&self.music_volume_ui.is_some(),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Volume);
+        let (volume_button,volume_card)=btn(367.0,26.0,"m-volume",has&&self.music_volume_ui.is_some(),);
         let (volume,muted)=self.music_volume_ui.unwrap_or((0,false));
         paint::speaker(&volume_card,367.0,y,muted,if self.music_volume_ui.is_some(){ic}else{theme::GRAY});
         let hint=if self.music_volume_ui.is_some(){crate::tr!("音乐应用音量 {volume}%{mute} · 点击展开 · 滚轮调节", "Music volume {volume}%{mute} · Click for controls · Scroll to adjust"; mute=if muted{crate::tr!("（已静音）", " (muted)")}else{""})}else{crate::tr!("暂无可调节的音乐音频会话", "No music session to adjust").into()};
@@ -260,7 +245,7 @@ impl App {
             let (button,button_card)=paint::material_capsule(c,279.0,108.0,68.0,20.0,"m-island-lyrics",
                 if on {Color32::from_gray(39)}else{Color32::from_gray(22)},Color32::from_gray(47),
                 glassy.then_some((glass_gpu,if on {0.62}else{0.10},if on {0.3}else{0.5})),
-                #[cfg(all(windows, feature = "sdk-material"))] ControlRole::IslandLyrics);
+                );
             if glass_gpu && on {
                 let from=paint::chrome_mark(c);
                 button_card.fill(279.0,108.0,68.0,20.0,10.0,Color32::from_white_alpha(24));
@@ -465,7 +450,7 @@ impl App {
             let (response,button)=paint::material_capsule(c,x,94.0,width,25.0,id,background,
                 if selected{mix(theme::BTN_HOVER,accent,0.25)}else{theme::BTN_HOVER},
                 glassy.then_some((glass_gpu,if selected {0.55}else{0.10},if selected {0.20}else{0.45})),
-                #[cfg(all(windows, feature = "sdk-material"))] if phase==Phase::Focus {ControlRole::Focus}else{ControlRole::Rest});
+                );
             if glass_gpu && selected {
                 let from=paint::chrome_mark(c);
                 button.fill(x,94.0,width,25.0,12.5,paint::alpha(accent,0.28));
@@ -806,8 +791,6 @@ impl App {
             c.text(left + w / 2.0, 24.3, label, font, W::Bold, if selected { theme::WHITE } else { theme::GRAY }, H::Center);
             if r.clicked() && !selected {
                 self.shelf_tab = i;
-                #[cfg(windows)]
-                { self.shelf_tools.selection = None; }
                 self.confirm_clear = None;
                 self.clip_confirm_clear = None;
             }
@@ -823,20 +806,12 @@ impl App {
         if drag > 0.002 { self.shelf_tab = 0; }
         self.shelf_tabs(header, 13.0);
         let header=header.shifted(-self.right_header_shift(),0.0);
-        #[cfg(windows)]
-        if drag <= 0.002 && self.smart_shelf_page(c, cmds) {
-            self.shelf_x.clear();
-            return;
-        }
         if self.shelf_tab == 1 {
             self.page_clipboard(c, &header, env, cmds);
             return;
         }
         header.text(344.0,23.0,crate::tr!("添加", "Add"),size::SMALL,W::Regular,theme::GRAY,H::Right);
         if header.hit(311.0,8.0,38.0,22.0,"shelf-add").on_hover_text(crate::tr!("从电脑选择文件", "Choose files from your computer")).clicked(){cmds.push(Cmd::AddFiles);}
-        #[cfg(windows)]
-        let selecting = n > 0 && drag <= 0.002 && self.shelf_tools_bar(c);
-        #[cfg(not(windows))]
         let selecting = false;
         if !selecting && n>5 {c.text(209.5,121.0,&crate::tr!("{first}–{last} / {n} · 滚轮查看", "{first}–{last} / {n} · Scroll for more"; first=self.shelf_first+1,last=(self.shelf_first+5).min(n)),10.5,W::Regular,theme::DIM,H::Center);}
 
@@ -947,20 +922,16 @@ impl App {
             cc.text(x, 86.0, &name, size::SMALL, W::Semibold, theme::WHITE, H::Center);
             let meta=self.icons.get(c.ui.ctx(),p).map(|preview|preview.metadata).unwrap_or_default();
             cc.text(x, 99.0, &meta, size::TINY, W::Regular, theme::GRAY, H::Center);
-            #[cfg(windows)]
-            if let Some(selected) = &mut self.shelf_tools.selection {
-                if r.clicked() && !selected.remove(p) {selected.insert(p.clone());}
-                if selected.contains(p) {
-                    cc.stroke(x-31.0,30.0,62.0,77.0,10.0,1.0,theme::BLUE);
-                    cc.circle(x+22.0,39.0,7.0,theme::BLUE);
-                    paint::check(&cc,x+22.0,39.0,7.0,1.0,1.3,Color32::WHITE);
+            if r.drag_started_by(egui::PointerButton::Primary) {
+                if p.exists() {
+                    cmds.push(Cmd::DragFile(p.clone()));
                 } else {
-                    cc.ring(x+22.0,39.0,6.5,1.2,theme::GRAY);
+                    self.say(crate::tr!("文件已移动或删除，可从置物架移除", "File moved or deleted. You can remove it from the shelf."));
                 }
-                continue;
             }
-            if r.drag_started() && p.exists() {cmds.push(Cmd::DragFile(p.clone()));}
             let remove=row.hit(x+15.0,30.0,17.0,18.0,("shelf-remove",p));
+            // 移除按钮覆盖文件拖动区域，按住它滑开时应取消操作。
+            let remove=if row.live {remove.interact(egui::Sense::click_and_drag())} else {remove};
             let remove_card=row.faded(a);
             remove_card.circle(x+23.5,39.0,7.5,Color32::from_rgb(55,40,46));
             paint::close(&remove_card,x+23.5,39.0,2.4,theme::WHITE);
@@ -970,10 +941,6 @@ impl App {
                 if ui.button(crate::tr!("打开", "Open")).clicked(){if p.exists(){cmds.push(Cmd::Open(p.clone()));}ui.close_menu();}
                 if ui.button(crate::tr!("在文件夹中显示", "Show in folder")).clicked(){cmds.push(Cmd::Reveal(p.clone()));ui.close_menu();}
                 if ui.button(crate::tr!("复制完整路径", "Copy full path")).clicked(){cmds.push(Cmd::Copy(p.display().to_string()));ui.close_menu();}
-                #[cfg(windows)]
-                if let Some(label)=crate::shelf_tools::smart_label(p) {
-                    if ui.button(label).clicked(){self.smart_shelf_file(p.clone(), c.ui.ctx());ui.close_menu();}
-                }
                 if ui.button(crate::tr!("从置物架移除", "Remove from shelf")).clicked(){delete=true;ui.close_menu();}
                 self.shelf_menu_rect=Some(egui::Frame::menu(ui.style()).widget_rect(ui.min_rect()));
             });
@@ -1050,8 +1017,7 @@ impl App {
             let y = 44.0 + row as f32 * 22.5;
             let key = clip.text.as_str();
             let widget_key = egui::Id::new(key);
-            let smart_width=if cfg!(windows) {32.0} else {0.0};
-            let r = c.hit(48.0, y - 10.0, 254.0-smart_width, 20.0, ("clip", widget_key));
+            let r = c.hit(48.0, y - 10.0, 254.0, 20.0, ("clip", widget_key));
             // 在原响应上增加拖出，保留单击复制和记录重排时的命中标识。
             let r = if c.live {r.interact(egui::Sense::click_and_drag())} else {r};
             if r.drag_started_by(egui::PointerButton::Primary) {_cmds.push(Cmd::DragText(key.to_owned()));}
@@ -1064,15 +1030,9 @@ impl App {
             } else {
                 c.circle(58.0, y, 2.2, Color32::from_gray(110));
             }
-            let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 192.0-smart_width);
+            let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 192.0);
             c.text(68.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(235), H::Left);
-            c.text(297.0-smart_width, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
-            #[cfg(windows)]
-            {
-                let smart = c.hit(270.0, y - 9.0, 31.0, 18.0, ("clip-smart", widget_key)).on_hover_text(crate::tr!("提取待办、翻译或润色","Create task, translate or polish"));
-                c.centered_text(285.5,y,crate::tr!("处理","Tools"),size::TINY,W::Semibold,theme::BLUE,H::Center);
-                if smart.clicked(){self.smart_shelf_text(key.to_owned(), c.ui.ctx());}
-            }
+            c.text(297.0, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
             let tip: String = clip.text.chars().take(400).collect();
             let r = r.on_hover_text(crate::tr!("{tip}{ellipses}\n点击复制，也可拖到其他应用", "{tip}{ellipses}\nClick to copy or drag to another app"; ellipses=if clip.text.chars().count()>400 { "…" } else { "" }));
             let topped = clip.top_order.is_some();
@@ -1097,9 +1057,9 @@ impl App {
         }
         match action {
             Some((key, Action::Copy)) => {
-                #[cfg(all(windows, not(test)))]
+                #[cfg(all(target_os = "macos", not(test)))]
                 self.say(if crate::clipboard::copy_history(key) { crate::tr!("已复制", "Copied") } else { crate::tr!("复制失败，请重试", "Couldn't copy. Try again.") });
-                #[cfg(any(not(windows), test))]
+                #[cfg(any(not(target_os = "macos"), test))]
                 _cmds.push(Cmd::Copy(key.to_string()));
             }
             Some((key, Action::Top)) => {
@@ -1393,7 +1353,7 @@ impl App {
             top += height;
         }
         if overflow {
-            c.text(369.0, 122.0, crate::tr!("滚轮查看", "Scroll"), 9.0, W::Regular, theme::DIM, H::Right);
+            c.centered_text(369.0, 118.0, crate::tr!("滚轮查看", "Scroll"), 9.0, W::Regular, theme::DIM, H::Right);
         }
     }
 
@@ -1411,13 +1371,13 @@ impl App {
         let glassy=self.glassy();
         if self.mail.accounts.is_empty() {
             c.text(42.0, 60.0, crate::tr!("还没有邮箱", "No email accounts"), 13.0, W::Bold, theme::WHITE, H::Left);
-            let hint = c.fit(crate::tr!("在设置 → 邮箱里添加；授权码只存进系统凭据管理器", "Add an account in Settings → Email."), 10.5, W::Regular, 344.0);
+            let hint = c.fit(crate::tr!("当前 Mac 版暂不支持连接邮箱和收信。", "Mail connections are unavailable on this Mac version."), 10.5, W::Regular, 344.0);
             c.text(42.0, 77.0, &hint, 10.5, W::Regular, theme::GRAY, H::Left);
             let (go, gc) = paint::material_capsule(c,42.0,88.0,84.0,26.0,"mail-setup",theme::BTN,theme::BTN_HOVER,
                 glassy.then_some((self.glass_controls_ready(),0.16,0.42)),
-                #[cfg(all(windows, feature = "sdk-material"))] ControlRole::MailSetup);
+                );
             let (x,align)=if glassy {(84.0,H::Center)}else{(58.0,H::Left)};
-            gc.text(x,105.0,crate::tr!("去添加", "Add account"),size::BODY,W::Regular,theme::WHITE,align);
+            gc.text(x,105.0,crate::tr!("邮箱设置", "Settings"),size::BODY,W::Regular,theme::WHITE,align);
             if go.clicked() {
                 self.open_mail_settings();
             }
@@ -1448,7 +1408,11 @@ impl App {
             let value=item.code.as_deref().unwrap_or("••••••");
             c.text(46.0,51.0,crate::tr!("验证码", "Code"),10.5,W::Regular,theme::GRAY,H::Left);
             c.text(166.0,51.0,&c.fit(&item.from,10.5,W::Semibold,78.0),10.5,W::Semibold,theme::WHITE,H::Right);
-            let code_size=23.0*(120.0/c.text_w(value,23.0,W::Bold)).min(1.0);
+            // 字形按像素取整，按比例缩放后长字母码仍可能超宽。用实际排版宽度校正，保留完整内容。
+            let mut code_size=23.0*(120.0/c.text_w(value,23.0,W::Bold)).min(1.0);
+            while code_size>10.0 && c.text_w(value,code_size,W::Bold)>120.0 {
+                code_size=(code_size-0.5).max(10.0);
+            }
             c.text(46.0,75.0,value,code_size,W::Bold,theme::GREEN,H::Left);
             c.text(46.0,91.0,&c.fit(&item.subject,10.5,W::Regular,120.0),10.5,W::Regular,Color32::from_gray(190),H::Left);
             c.text(46.0,108.0,if hidden{crate::tr!("已隐藏 · 点击查看", "Click to reveal")}else{crate::tr!("点击复制", "Click to copy")},10.5,W::Regular,theme::DIM,H::Left);

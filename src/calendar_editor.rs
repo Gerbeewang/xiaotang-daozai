@@ -1,7 +1,5 @@
 //! 岛内本机日程表单。
 use crate::{app::{App,Cmd,CALENDAR_PAGE},local_calendar::{self,Draft},paint::{self,Card,H},theme::{self,W}};
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use eframe::egui::{self,Color32};
 use chrono::{Datelike, Local, Months, NaiveDate, NaiveTime, Timelike};
 use crate::task_picker::WheelInput;
@@ -247,7 +245,7 @@ impl App {
         if !d.all_day {for y in [71.0,103.0]{c.fill(214.0,y,66.0,23.0,6.0,theme::CARD);}}
         let (all_day,b)=paint::material_capsule(c,294.0,72.0,76.0,21.0,"calendar-editor-all-day",
             if d.all_day{Color32::from_rgb(28,65,100)}else{theme::BTN},theme::BTN_HOVER,
-            glass(if d.all_day {0.55}else{0.12}),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalAllDay);
+            glass(if d.all_day {0.55}else{0.12}),);
         if glass_gpu && d.all_day {
             let from=paint::chrome_mark(c);
             b.fill(294.0,72.0,76.0,21.0,10.5,Color32::from_white_alpha(28));
@@ -274,7 +272,7 @@ impl App {
             let x=86.0+i as f32*(width+3.0);let on=if d.all_day{d.reminder.is_some()==value.is_some()}else{d.reminder==value};
             let (r,b)=paint::material_capsule(c,x,136.0,width,21.0,&format!("calendar-editor-reminder-{i}"),
                 if on{Color32::from_rgb(28,65,100)}else{theme::BTN},theme::BTN_HOVER,
-                glass(if on {0.55}else{0.12}),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalReminder);
+                glass(if on {0.55}else{0.12}),);
             if glass_gpu && on {
                 let from=paint::chrome_mark(c);
                 b.fill(x,136.0,width,21.0,10.5,Color32::from_white_alpha(28));
@@ -288,15 +286,15 @@ impl App {
         let mut delete=false;
         if d.uid.is_some(){
             let (r,b)=paint::material_capsule(c,43.0,188.0,82.0,22.0,"calendar-editor-delete",theme::BTN,theme::BTN_HOVER,
-                glass(0.16),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalDelete);
+                glass(0.16),);
             b.centered_text(84.0,199.0,if d.confirm_delete{crate::tr!("确认删除", "Confirm delete")}else{crate::tr!("删除日程", "Delete event")},9.5,W::Regular,theme::RED,H::Center);
             if r.clicked(){if d.confirm_delete{delete=true;}else{d.confirm_delete=true;}}
         }
         let (cancel,b)=paint::material_capsule(c,224.0,188.0,64.0,22.0,"calendar-editor-cancel",theme::BTN,theme::BTN_HOVER,
-            glass(0.16),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalCancel);
+            glass(0.16),);
         b.centered_text(256.0,199.0,crate::tr!("取消", "Cancel"),10.0,W::Regular,theme::WHITE,H::Center);
         let (save,b)=paint::material_capsule(c,298.0,188.0,72.0,22.0,"calendar-editor-save",accent,Color32::from_rgb(110,180,255),
-            glass(0.55),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalSave);
+            glass(0.55),);
         if glassy {
             let (hover,_)=c.hover_t(&save);
             b.fill(298.0,188.0,72.0,22.0,11.0,paint::alpha(accent,0.42+hover*0.16));

@@ -38,8 +38,6 @@ use std::{
 };
 
 pub(crate) const STATUS_PAGE_H: f32 = 236.0;
-#[cfg(windows)]
-pub(crate) const ATTRIBUTION_HEIGHT: f32 = 22.0;
 
 const LEFT: f32 = 42.0;
 const WIDTH: f32 = 335.0;
@@ -284,32 +282,6 @@ fn layout_viewport(canvas: bool) -> (f32, f32, f32) {
 
 fn canvas_body<'a>(c: &Card<'a>, top: f32) -> Card<'a> {
     c.shifted(CANVAS_LEFT, top).scaled(0.0, 0.0, STATUS_CANVAS_SCALE)
-}
-
-#[cfg(windows)]
-pub(crate) fn draw_attribution(
-    c: &Card,
-    id: &str,
-    top: f32,
-    label: &str,
-    url: Option<&str>,
-    time: Option<&chrono::DateTime<chrono::Local>>,
-) {
-    let mut width = WIDTH;
-    if let Some(time) = time {
-        let time = crate::tr!("最近取数 {}", "Last fetched {}"; time.format("%m-%d %H:%M"));
-        width -= c.text_w(&time, size::TINY, W::Regular) + 8.0;
-        c.centered_text(LEFT + WIDTH, top + 3.0, &time, size::TINY, W::Regular, theme::DIM, H::Right);
-    }
-    let label = c.fit(&crate::tr!("数据来源 {label}", "Source: {label}";), size::TINY, W::Regular, width);
-    let color = if url.is_some() { theme::BLUE } else { theme::DIM };
-    c.centered_text(LEFT, top + 3.0, &label, size::TINY, W::Regular, color, H::Left);
-    if let Some(url) = url {
-        let width = c.text_w(&label, size::TINY, W::Regular);
-        if c.hit(LEFT, top - 6.0, width, 18.0, ("plugin-source", id)).clicked() {
-            c.ui.ctx().open_url(eframe::egui::OpenUrl::new_tab(url));
-        }
-    }
 }
 
 fn draw_default(c: &Card, status: &PluginStatus, privacy: &SensitiveValues) {

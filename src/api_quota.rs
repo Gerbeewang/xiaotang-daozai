@@ -45,33 +45,11 @@ fn request(agent:&ureq::Agent,provider:Provider,source:&str,key:&str,cancel:Opti
         _=>Err(("不支持的 API 服务".into(),0))
     }
 }
-#[cfg(windows)]
-fn credential(slot:&str)->Result<keyring::Entry,String>{keyring::Entry::new("Daozai.ApiQuota",slot).map_err(|_|"无法打开 Windows 凭据管理器".into())}
-#[cfg(windows)]
-fn save(slot:&str,key:&str)->Result<(),String>{
-    if slot.starts_with("script-"){
-        let path=script_path(slot)?;let sealed=super::gemini::protect(key.as_bytes(),true)?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|_|"无法创建查询脚本凭据目录")?;
-        return crate::model::atomic_write(&path,&sealed).map_err(|_|"无法安全保存查询脚本".into());
-    }
-    credential(slot)?.set_password(key).map_err(|_|"无法安全保存凭据，未添加账号".into())
-}
-#[cfg(not(windows))]
 fn save(_slot:&str,_key:&str)->Result<(),String>{Err("当前系统不支持安全保存 API Key，未添加账号".into())}
-#[cfg(windows)]
-fn load(slot:&str)->Result<String,String>{
-    if slot.starts_with("script-"){
-        let sealed=std::fs::read(script_path(slot)?).map_err(|_|"无法读取查询脚本，请重新连接")?;
-        let raw=super::gemini::protect(&sealed,false)?;return String::from_utf8(raw).map_err(|_|"查询脚本凭据无效".into());
-    }
-    credential(slot)?.get_password().map_err(|_|"无法读取账号凭据，请重新连接".into())
-}
-#[cfg(not(windows))]
 fn load(_slot:&str)->Result<String,String>{Err("当前系统不支持读取 API Key".into())}
 fn delete_slot(slot:&str)->Result<(),String>{
     if slot.starts_with("script-"){return match std::fs::remove_file(script_path(slot)?){Ok(())=>Ok(()),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),Err(_)=>Err("查询脚本凭据清理未完成".into())};}
-    #[cfg(windows)] {match credential(slot)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Windows 凭据清理未完成，将保留引用以便重试".into())}}
-    #[cfg(not(windows))] {let _=slot;Err("当前系统不支持清理 Windows 凭据".into())}
+    Err("当前版本不支持清理旧版凭据".into())
 }
 fn journal_path()->PathBuf{crate::model::config_dir().join("ai-quota-vault-cleanup.json")}
 fn journal_read()->Result<Vec<String>,String>{
@@ -241,58 +219,6 @@ impl Config {
         assert_eq!(q.compact(),"1.1 USD");assert_eq!(q.primary().unwrap().used,Some(2.0));
         assert_eq!(*calls.lock().unwrap(),["https://relay.example/tenant/api/user/self","https://relay.example/tenant/api/status"]);
     }
-    #[cfg(windows)]
-    #[test]
-    fn new_api_user_token_refreshes_from_vault_without_entering_config(){
-        let slot=format!("user-token-test-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap());
-        struct Cleanup(String);impl Drop for Cleanup{fn drop(&mut self){let _=delete_slot(&self.0);}}
-        let _cleanup=Cleanup(slot.clone());
-        let secret=serde_json::to_string(&NewApiUserToken{access_token:"synthetic-saved-user-token".into(),user_id:"42".into()}).unwrap();save(&slot,&secret).unwrap();
-        let connected=Connected{provider:Provider::NewApi,source:"https://relay.example".into(),alias:"测试站点".into(),slot,snapshot:Snapshot::default()};
-        let mut config=Config::default();config.connect_api(&connected,None).unwrap();let json=config.json();
-        assert!(!json.to_string().contains("synthetic-saved-user-token"));let restored=Config::from_json(&json);let account=&restored.accounts[0];
-        assert_eq!(new_api_user_id(account).as_deref(),Some("42"));
-        let agent=ureq::AgentBuilder::new().middleware(|request:ureq::Request,_:ureq::MiddlewareNext|{
-            let body=if request.url().ends_with("/api/user/self"){
-                assert_eq!(request.header("Authorization"),Some("Bearer synthetic-saved-user-token"));assert_eq!(request.header("New-Api-User"),Some("42"));
-                r#"{"success":true,"data":{"id":42,"quota":550000,"used_quota":1000000}}"#
-            }else{r#"{"success":true,"data":{"quota_per_unit":500000,"quota_display_type":"USD"}}"#};ureq::Response::new(200,"OK",body)
-        }).build();
-        assert_eq!(fetch(&agent,account).unwrap().relay.unwrap().compact(),"1.1 USD");
-    }
-    #[cfg(windows)]
-    #[test]
-    fn custom_script_storage_is_encrypted_and_can_refresh_after_reload(){
-        let slot=format!("script-{:048x}",chrono::Utc::now().timestamp_nanos_opt().unwrap());
-        struct Cleanup(String);impl Drop for Cleanup{fn drop(&mut self){let _=delete_slot(&self.0);}}
-        let _cleanup=Cleanup(slot.clone());
-        let c=relay::script::Credential{script:format!("{}\n/*{}*/",relay::script::DEFAULT_SCRIPT,"说明".repeat(2000)),api_key:"synthetic-script-secret".into(),access_token:String::new(),user_id:String::new()};
-        let raw=serde_json::to_string(&c).unwrap();save(&slot,&raw).unwrap();assert_eq!(load(&slot).unwrap(),raw);
-        let sealed=std::fs::read(script_path(&slot).unwrap()).unwrap();assert!(!sealed.windows(c.api_key.len()).any(|w|w==c.api_key.as_bytes()));
-        use std::{io::{BufRead,BufReader,Write},net::TcpListener,time::Duration};
-        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
-        let base=format!("http://{}/gateway",listener.local_addr().unwrap());
-        let server=std::thread::spawn(move||{
-            for _ in 0..2 {
-                let (mut stream,_)=listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                let headers:Vec<_>=BufReader::new(&stream).lines().map(Result::unwrap).take_while(|s|!s.is_empty()).collect();
-                assert_eq!(headers[0],"GET /gateway/user/balance HTTP/1.1");
-                assert!(headers.iter().any(|s|s.eq_ignore_ascii_case("Authorization: Bearer synthetic-script-secret")));
-                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"balance\":1.1}").unwrap();
-            }
-        });
-        let connection=Connect::start_custom(format!("{base}/"),"自定义中转".into(),c.clone());
-        let validated=connection.rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        assert_eq!(validated.source,base);
-        let connected=Connected{provider:validated.provider,source:validated.source,alias:validated.alias,slot:slot.clone(),snapshot:validated.snapshot};
-        let mut config=Config::default();config.connect_api(&connected,None).unwrap();
-        let json=config.json();assert!(!json.to_string().contains("synthetic-script-secret"));let restored=Config::from_json(&json);
-        assert_eq!(custom_credentials(&restored.accounts[0]).unwrap().script,c.script);
-        assert_eq!(fetch(&super::super::http_agent(),&restored.accounts[0]).unwrap().relay.unwrap().compact(),"1.1 USD");
-        server.join().unwrap();delete_slot(&slot).unwrap();assert!(!script_path(&slot).unwrap().exists());
-        assert!(script_path("script-../../outside").is_err());
-    }
     #[test]
     fn only_custom_scripts_accept_local_http(){
         for host in ["localhost","127.0.0.1","[::1]"] {
@@ -312,16 +238,6 @@ impl Config {
         tx.send(Ok(Validated{provider:Provider::Sub2Api,source:"https://relay.example/prefix".into(),alias:"中转".into(),key:"synthetic".into(),snapshot:Snapshot::default()})).ok().unwrap();
         let connection=Connect{rx,cancel:cancel.clone(),deadline:Some(std::time::Instant::now())};
         assert!(connection.poll().unwrap().err().unwrap().contains("超时"));assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
-    }
-    #[cfg(windows)]
-    #[test]
-    fn synthetic_key_roundtrips_without_accessing_saved_accounts(){
-        let slot=format!("acceptance-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap());
-        struct Cleanup(String);impl Drop for Cleanup{fn drop(&mut self){let _=delete_slot(&self.0);}}
-        let _cleanup=Cleanup(slot.clone());
-        save(&slot,"synthetic-quota-acceptance-key").unwrap();
-        assert_eq!(load(&slot).unwrap(),"synthetic-quota-acceptance-key");
-        delete_slot(&slot).unwrap();assert!(load(&slot).is_err());
     }
     #[test] fn malformed_or_unknown_config_never_proves_a_key_orphaned(){
         for value in [serde_json::json!({}),serde_json::json!({"accounts":[{"provider":"MiniMax"}]}),serde_json::json!({"accounts":[{"id":"a","provider":"FutureProvider","alias":"a","source":"","slot":"keep"}]})]{assert!(persisted_active_slots(&value).is_err());}

@@ -2,7 +2,7 @@ use super::*;
 
 fn endpoint(id:&str,address:&str,container:Option<&str>)->Endpoint {
     Endpoint {id:id.into(),address:normalize_address(address),container:container.map(str::to_owned),name:"同名耳机".into(),kind:DeviceKind::Earbuds,ble:false,
-        #[cfg(windows)] airpods_model:None, #[cfg(windows)] paired_address_type:None}
+        }
 }
 fn sample(key:&str,session:u64,source:BatterySource,percent:u8,at:Instant)->Sample {
     Sample {key:key.into(),session,reading:BatteryReading::new(percent,source,at,None)}
@@ -73,13 +73,13 @@ fn fresh_gatt_wins_cached_pnp_and_zero_is_valid(){
     state.discover(vec![ble],now);
     let t=state.targets().remove(0);
     state.ingest(sample(&t.key,t.session,BatterySource::Gatt,0,now));
-    state.ingest(sample(&t.key,t.session,BatterySource::Windows,90,now+Duration::from_secs(1)));
+    state.ingest(sample(&t.key,t.session,BatterySource::System,90,now+Duration::from_secs(1)));
     state.ingest(sample(&t.key,t.session,BatterySource::Gatt,255,now+Duration::from_secs(2)));
     assert_eq!(state.devices(now+Duration::from_secs(2))[0].battery,Some(0));
-    state.ingest(sample(&t.key,t.session,BatterySource::Windows,90,now+Duration::from_secs(182)));
+    state.ingest(sample(&t.key,t.session,BatterySource::System,90,now+Duration::from_secs(182)));
     let d=state.devices(now+Duration::from_secs(182)).remove(0);
     assert!(!d.stale_at(now+Duration::from_secs(182)));
-    assert_eq!(d.battery,Some(90));assert_eq!(d.reading.unwrap().source,BatterySource::Windows);
+    assert_eq!(d.battery,Some(90));assert_eq!(d.reading.unwrap().source,BatterySource::System);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn release_feedback_classic_battery_ignores_old_and_late_ble_samples() {
     state.discover(vec![classic.clone(), ble], now);
     let target = state.targets().remove(0);
     state.ingest(sample(&target.key, target.session, BatterySource::Gatt, 100, now));
-    state.ingest(sample(&target.key, target.session, BatterySource::Windows, 90, now));
+    state.ingest(sample(&target.key, target.session, BatterySource::System, 90, now));
     assert_eq!(state.devices(now)[0].battery, Some(100));
 
     let later = now + Duration::from_secs(5);
@@ -122,7 +122,7 @@ fn late_samples_cannot_overwrite_newer_samples_or_reconnected_devices(){
 #[test]
 fn errors_age_readings_and_disconnected_history_expires(){
     let now=Instant::now();let mut state=State::default();state.discover(vec![endpoint("ble","AABBCCDDEE01",None)],now);
-    let t=state.targets().remove(0);state.ingest(sample(&t.key,t.session,BatterySource::Windows,44,now));
+    let t=state.targets().remove(0);state.ingest(sample(&t.key,t.session,BatterySource::System,44,now));
     let d=state.devices(now+Duration::from_secs(181)).remove(0);
     assert_eq!(d.battery,Some(44));assert!(d.stale_at(now+Duration::from_secs(181)));
     state.discover(vec![],now+Duration::from_secs(182));
@@ -155,7 +155,7 @@ fn windows_poll_refreshes_same_value_and_rename_preserves_identity() {
     state.discover(vec![ep.clone()],now);
     let t=state.targets().remove(0);
     let later=now+FRESH_FOR+Duration::from_secs(1);
-    for at in [now,later] {state.ingest(sample(&t.key,t.session,BatterySource::Windows,20,at));}
+    for at in [now,later] {state.ingest(sample(&t.key,t.session,BatterySource::System,20,at));}
     let d=state.devices(later).remove(0);
     assert!(!d.stale_at(later));
     assert_eq!(d.reading.as_ref().unwrap().value_since,now);
@@ -166,7 +166,7 @@ fn windows_poll_refreshes_same_value_and_rename_preserves_identity() {
     state.discover(vec![ep],later);
     let d=state.devices(later).remove(0);
     assert_eq!((d.id,d.name,d.battery),(t.key.clone(),"新的耳机名称".into(),Some(20)));
-    state.ingest(sample(&t.key,t.session,BatterySource::Windows,19,later+Duration::from_secs(2)));
+    state.ingest(sample(&t.key,t.session,BatterySource::System,19,later+Duration::from_secs(2)));
     assert_eq!(state.devices(later+Duration::from_secs(2))[0].reading.as_ref().unwrap().value_since,later+Duration::from_secs(2));
 }
 
@@ -177,15 +177,15 @@ fn windows_cached_value_after_reconnect_needs_a_poll_and_keeps_age() {
     let ep=endpoint("ble","AABBCCDDEE01",None);
     state.discover(vec![ep.clone()],now);
     let t=state.targets().remove(0);
-    state.ingest(sample(&t.key,t.session,BatterySource::Windows,20,now));
+    state.ingest(sample(&t.key,t.session,BatterySource::System,20,now));
     let later=now+FRESH_FOR+Duration::from_secs(1);
     state.discover(vec![],later);
     state.discover(vec![ep],later);
     assert!(state.devices(later)[0].reading.is_none());
     let t=state.targets().remove(0);
-    state.ingest(sample(&t.key,t.session,BatterySource::Windows,20,later));
+    state.ingest(sample(&t.key,t.session,BatterySource::System,20,later));
     assert!(!state.devices(later)[0].stale_at(later));
     assert_eq!(state.devices(later)[0].reading.as_ref().unwrap().value_since,now);
-    state.ingest(sample(&t.key,t.session,BatterySource::Windows,10,later-Duration::from_secs(1)));
+    state.ingest(sample(&t.key,t.session,BatterySource::System,10,later-Duration::from_secs(1)));
     assert_eq!(state.devices(later)[0].battery,Some(20));
 }

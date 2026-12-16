@@ -178,29 +178,14 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
     }
     Err(("WorkBuddy 登录已过期或尚未连接，请点击重新连接".into(),60))
 }
-#[cfg(windows)]
-#[path="workbuddy_login.rs"]
-mod login;
 
 pub struct Connected {pub slot:String,pub label:String,pub snapshot:Snapshot}
-pub struct Connect {rx:mpsc::Receiver<Result<Connected,String>>,cancel:std::sync::Arc<std::sync::atomic::AtomicBool>}
-impl Drop for Connect {fn drop(&mut self){self.cancel.store(true,std::sync::atomic::Ordering::Relaxed);}}
+pub struct Connect {rx:mpsc::Receiver<Result<Connected,String>>}
 impl Connect {
-    pub fn start(alias:String,expected:Option<String>)->Self{
+    pub fn start(_alias:String,_expected:Option<String>)->Self{
         let(tx,rx)=mpsc::channel();
-        let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_cancel=cancel.clone();
-        std::thread::spawn(move||{let result=(||{
-            let local=local_snapshot(&super::http_agent(),expected.as_deref());
-            #[cfg(windows)]
-            let (slot,snapshot)=match local{
-                Ok(result)=>result,
-                Err(_)=>login::connect(expected.as_deref(),worker_cancel)?,
-            };
-            #[cfg(not(windows))]
-            let (slot,snapshot):(String,Snapshot)=return Err("WorkBuddy 登录暂仅支持 Windows".into());
-            Ok(Connected{slot,label:if alias.trim().is_empty(){"WorkBuddy".into()}else{alias.trim().into()},snapshot})
-        })();let _=tx.send(result);});Self{rx,cancel}
+        let _=tx.send(Err("当前版本暂不支持 WorkBuddy 登录".into()));
+        Self{rx}
     }
     pub fn poll(&self)->Option<Result<Connected,String>>{self.rx.try_recv().ok()}
 }
@@ -211,21 +196,6 @@ impl Connect {
         let session:Session=serde_json::from_value(json!({"origin":"https://www.codebuddy.cn","ua":"test","cookie":"session=test"})).unwrap();
         assert!(session.auth.is_none());
         assert_eq!(session.cookie,"session=test");
-    }
-    #[test]
-    #[ignore="手动验证默认浏览器官网登录，需用户完成登录"]
-    fn workbuddy_login_without_extension(){
-        let config=super::super::Config::load();
-        let expected=config.accounts.iter().find(|a|a.enabled&&a.provider==super::super::Provider::WorkBuddy).and_then(|a|a.slot.as_deref());
-        let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let result=if let Ok(state)=std::env::var("DAOZAI_TEST_WORKBUDDY_STATE"){
-            login::wait_for_login(&super::super::http_agent(),&state,expected,cancel)
-        }else{login::connect(expected,cancel)};
-        let (id,snapshot)=result.expect("官网登录");
-        assert!(snapshot.credits.is_some());
-        let bytes=std::fs::read(session_path(&id).unwrap()).unwrap();
-        let session:Session=serde_json::from_slice(&super::super::gemini::protect(&bytes,false).unwrap()).unwrap();
-        assert!(query(&super::super::http_agent(),&session,&id).map_err(Failure::message).unwrap().credits.is_some());
     }
     #[test]
     #[ignore="手动验证官网登录续期并保存新会话"]

@@ -48,31 +48,6 @@ fn appearance_skin_plugin_preserves_the_builtin_skin_shape_and_dock() {
     assert_eq!(h.app.settings.dock, Dock::Bottom);
 }
 
-#[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-#[test]
-fn built_in_lens_uses_material_without_changing_renderer_preference() {
-    use crate::{model::Skin, sdk_spike::local::appearance_assets::Kind};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let mut h = H::new();
-    h.app.settings.skin = Skin::GlassLens;
-    h.app.settings.render_compat = false;
-    let material = h.app.material_spec().unwrap();
-    assert_eq!(material.id, crate::material::GLASS_LENS_ID);
-    assert!(!material.controls && !material.glass_foreground);
-    assert_eq!(h.app.preview_fill().a(), 174);
-    assert!(!h.app.settings.render_compat);
-
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/spike/examples/celadon-skin/plugin.json"));
-    let id = "example.celadon-skin";
-    h.app.plugins.install(path).unwrap();
-    h.app.plugins.enable(id, true).unwrap();
-    h.app.plugins.select_appearance(Kind::Skin, Some(id)).unwrap();
-    assert!(h.app.material_spec().is_none());
-    assert!(crate::sdk_spike::LocalPlugins::startup_has_selected_skin(
-        &crate::model::config_dir().join("local-plugins")
-    ));
-}
-
 #[test]
 fn glass_lens_folds_its_notch_shoulders_when_expanded() {
     use crate::{app::GlassShape, model::{IslandShape, Skin}};
@@ -101,55 +76,6 @@ fn glass_lens_folds_its_notch_shoulders_when_expanded() {
             });
         });
     }
-}
-
-#[cfg(all(windows, feature = "sdk-material"))]
-#[test]
-fn material_waiting_for_capture_uses_base_skin_and_resumes_glass_when_ready() {
-    use crate::{material::Appearance, model::{IslandShape, Skin}};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let mut h = H::new();
-    h.app.settings.skin = Skin::Classic;
-    h.app.settings.island_shape = IslandShape::Pill;
-    h.app.settings.pet = false;
-    h.app.show_page(0);
-    for _ in 0..50 { h.frame(Vec::new()); }
-
-    let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIN_W, WIN_H));
-    let color = egui::Color32::from_rgba_unmultiplied(248, 248, 250, 225);
-    let mut draw = |material_active, ready, shadow| {
-        h.t += 1.0 / 60.0;
-        let env = Env {
-            t: h.t, material_active,
-            material_appearance: Appearance { shadow: Some(shadow), glass_foreground: true, light: true, ready, ..Default::default() },
-            ..Default::default()
-        };
-        h.ctx.run(egui::RawInput { screen_rect: Some(canvas), time: Some(h.t), ..Default::default() }, |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
-                let out = h.app.frame(ui, canvas, &env);
-                assert_eq!(out.material_layer.is_some(), material_active);
-            });
-        }).shapes
-    };
-    let stats = |shapes: &[egui::epaint::ClippedShape]| {
-        shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if rect.rect.width() > 300.0 && rect.rect.height() > 50.0 => Some(rect.fill),
-            _ => None,
-        }).collect::<Vec<_>>()
-    };
-    let without_shadow = stats(&draw(true, true, 0.0));
-    let waiting = stats(&draw(true, false, 0.0));
-    let with_shadow = stats(&draw(true, true, 1.0));
-    let disabled = stats(&draw(false, true, 0.0));
-    assert!(without_shadow.contains(&color));
-    assert!(with_shadow.len() > without_shadow.len());
-    assert!(with_shadow.contains(&color));
-    assert_eq!(waiting, disabled);
-    assert!(!disabled.contains(&color));
-    assert!(disabled.contains(&egui::Color32::BLACK));
-    assert!(disabled.len() > without_shadow.len());
-    assert!(!h.app.glassy());
-    assert_eq!(h.app.settings.skin, Skin::Classic);
 }
 
 #[test]
@@ -836,7 +762,6 @@ fn island_meshes_stay_valid_after_long_uptime_and_repeated_hover(){
     }
     eprintln!("长运行绘制检查：{frames} 帧；覆盖 0、1、3、7、30 天及全部皮肤、三种缩放。");
 }
-
 
 #[test]
 fn weather_hidden_page_opens_its_settings_without_panicking(){
@@ -2486,64 +2411,6 @@ fn shelf_quick_drop_in_the_capture_zone_shows_the_added_file(){
     h.cursor=Some(h.file_drop_zone.unwrap().right_bottom()-Vec2::splat(12.0));h.app.settings.visible_pages[3]=false;
     h.dropped_files.push(egui::DroppedFile{path:Some(path),..Default::default()});h.frame(vec![]);
     assert!(!h.app.open && !h.app.settings_open,"关闭置物架后应忽略拖入");
-}
-
-#[cfg(all(windows, feature="sdk-js"))]
-#[test]
-fn plugin_file_drop_runs_only_on_the_open_target_and_saves_on_confirmation() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let mut h = H::new();
-    let directory = crate::model::config_dir().join("plugin-file-drop");
-    std::fs::create_dir_all(&directory).unwrap();
-    let manifest = directory.join("plugin.json");
-    std::fs::write(&manifest, r#"{
-        "id":"test.xml-fix", "name":"XML 修复", "author":"测试", "version":"1.0.0", "api":1,
-        "runtime":"js", "entry":"main.js", "cover":"cover.png", "owner":"status",
-        "capabilities":["status.page", "file.drop"], "dataVersion":1, "permissions":{}, "settings":[],
-        "fileDrop":{"extensions":["xml"]}
-    }"#).unwrap();
-    std::fs::write(directory.join("main.js"), r#"
-        function refresh() { return {status: {state: 'idle', label: '拖入时间线'}}; }
-        function fileDrop({files}) { return {files: [{source: 0, text: files[0].text.replace('old', 'fixed')}]}; }
-    "#).unwrap();
-    std::fs::write(directory.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
-    let original = directory.join("时间线.xml");
-    let result = directory.join("时间线-岛仔.xml");
-    std::fs::write(&original, "<old />").unwrap();
-    h.app.plugins.install(&manifest).unwrap();
-    h.app.plugins.enable("test.xml-fix", true).unwrap();
-    h.app.settings.visible_pages[3] = false;
-    h.app.settings.pet = false;
-    h.app.show_status_page("test.xml-fix");
-    h.hover(Pos2::new(WIN_W / 2.0, 48.0), 1.0);
-    assert!(h.app.open && h.app.is_plugin_status_page());
-    assert!(h.file_drop_zone.unwrap().height() > 96.0);
-
-    h.hovered_files.push(egui::HoveredFile { path: Some(original.clone()), ..Default::default() });
-    h.frame(vec![]);
-    assert!(h.app.is_plugin_status_page() && !h.app.drag_hot);
-    h.hovered_files.clear();
-    h.dropped_files.push(egui::DroppedFile { path: Some(original.clone()), ..Default::default() });
-
-    let mut save_button = None;
-    for _ in 0..120 {
-        h.frame(vec![]);
-        save_button = h.shapes.iter().find_map(|shape| {
-            let egui::Shape::Text(text) = &shape.shape else { return None };
-            (text.galley.text() == "保存结果").then(|| text.pos + text.galley.size() / 2.0)
-        });
-        if save_button.is_some() { break; }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(h.app.shelf.items.is_empty() && !result.exists());
-    h.click(save_button.expect("文件处理完成后应有保存入口"));
-    for _ in 0..120 {
-        h.frame(vec![]);
-        if result.exists() { break; }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert_eq!(std::fs::read_to_string(&original).unwrap(), "<old />");
-    assert_eq!(std::fs::read_to_string(&result).unwrap(), "<fixed />");
 }
 
 #[test]
@@ -5395,108 +5262,6 @@ fn timer_counts_elapsed_time_after_sleep() {
 }
 
 #[test]
-#[cfg(windows)]
-fn shelf_tools_only_packages_selected_files_and_keeps_duplicate_names() {
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    let dir=crate::model::config_dir();
-    for (subdir,text) in [("一","first"),("二","skip"),("三","last")] {
-        std::fs::create_dir_all(dir.join(subdir)).unwrap();
-        let file=dir.join(subdir).join("素材.txt");
-        std::fs::write(&file,text).unwrap();
-        h.app.shelf.add(&file).unwrap();
-    }
-    h.app.show_page(crate::app::SHELF_PAGE);
-    h.hover(H::local(210.0,70.0),1.0);
-    h.click_text(crate::tr!("文件处理","Tools"));
-    h.frame(vec![]);
-    assert_eq!(h.app.shelf_tools.selection.as_ref().unwrap().len(),3);
-    h.click(H::local(210.0,54.0));
-    h.frame(vec![]);
-    assert_eq!(h.app.shelf_tools.selection.as_ref().unwrap().len(),2);
-    assert_eq!(h.app.shelf.items.len(),3);
-    h.click_text(crate::tr!("打包 2","ZIP 2"));
-    for _ in 0..200 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        h.frame(vec![]);
-        if h.app.shelf.items.len()==4 {break;}
-    }
-    assert_eq!(h.app.shelf.items.len(),4);
-    assert_eq!(crate::model::Shelf::load().items,h.app.shelf.items);
-    let result=&h.app.shelf.items[3];
-    assert!(result.starts_with(dir.join("岛仔导出")));
-    let mut zip=zip::ZipArchive::new(std::fs::File::open(result).unwrap()).unwrap();
-    assert_eq!(zip.len(),2);
-    for (name,text) in [("素材.txt","first"),("素材 (2).txt","last")] {
-        assert_eq!(std::io::read_to_string(zip.by_name(name).unwrap()).unwrap(),text);
-    }
-}
-
-#[test]
-#[cfg(windows)]
-fn shelf_tools_image_actions_fit_and_follow_selection() {
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    let dir=crate::model::config_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    for (name,color) in [("海边",[72,148,209,255]),("夕阳",[253,185,105,255]),("夜色",[75,69,135,255])] {
-        let path=dir.join(format!("{name}.png"));
-        image::RgbaImage::from_pixel(40,30,image::Rgba(color)).save(&path).unwrap();
-        h.app.shelf.items.push(path);
-    }
-    h.app.show_page(crate::app::SHELF_PAGE);
-    h.hover(H::local(210.0,70.0),1.0);
-    h.click_text(crate::tr!("文件处理","Tools"));
-    let bounds=|h:&H,key:&str|h.ctx.read_response(egui::Id::new(("card",true,key))).unwrap().rect;
-    for (last,name) in [("shelf-join","shelf-multi"),("shelf-smart","shelf-single")] {
-        h.frame(vec![]);
-        h.frame(vec![]);
-        let mut right=H::local(40.0,0.0).x;
-        for key in ["shelf-back","shelf-all","shelf-zip","shelf-jpeg","shelf-half",last] {
-            let rect=bounds(&h,key);
-            assert!(rect.left()>=right && rect.width()>20.0 && rect.right()<=H::local(378.0,0.0).x,"{key} {rect:?}");
-            right=rect.right();
-        }
-        if let Some(dest)=std::env::var_os("DAOZAI_FEATURE_PREVIEW_DIR").map(std::path::PathBuf::from){
-            std::fs::create_dir_all(&dest).unwrap();
-            let mut preview=H::new();
-            preview.app.shelf.items=h.app.shelf.items.clone();
-            preview.app.shelf_tools.selection=h.app.shelf_tools.selection.clone();
-            preview.app.show_page(crate::app::SHELF_PAGE);
-            shoot_feature(&mut preview,&mut feature_raster(),&dest,name,50,Some(H::local(204.0,20.0)),"2026-11-04");
-        }
-        if last=="shelf-join"{
-            h.click(H::local(141.5,55.0));
-            h.click(H::local(209.5,55.0));
-        }
-    }
-    h.app.shelf_tools.selection=None;
-    for count in 0..=7 {
-        h.app.shelf.items=(0..count).map(|i|dir.join(format!("图片{i}.png"))).collect();
-        h.frame(vec![]);
-        h.frame(vec![]);
-        if count==0 {
-            assert!(h.ctx.read_response(egui::Id::new(("card",true,"shelf-tools"))).is_none());
-            continue;
-        }
-        let tools=bounds(&h,"shelf-tools");
-        let clear=bounds(&h,"shelf-clear");
-        assert!(tools.right()<clear.left());
-        if count==1 {
-            let smart=bounds(&h,"shelf-smart");
-            assert!(tools.right()<smart.left() && smart.right()<clear.left());
-        }
-        if count>5 {
-            let counter=h.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("1–5 /")=>Some(t.visual_bounding_rect()),
-                _=>None,
-            }).unwrap();
-            assert!(tools.right()<counter.left() && counter.right()<clear.left());
-        }
-    }
-}
-
-#[test]
 fn shelf_tools_only_animates_nearby_files() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
@@ -5509,6 +5274,94 @@ fn shelf_tools_only_animates_nearby_files() {
     for path in &h.app.shelf.items[955..960] {
         assert!(h.app.shelf_x[path].settled(68.0));
     }
+}
+
+#[test]
+fn shelf_drag_out_uses_the_pressed_item_and_preserves_clicks() {
+    use crate::app::Cmd;
+    use egui::{Event, PointerButton};
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut h = H::new();
+    let file = crate::model::config_dir().join("测试 文件 #1.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "保留原文件").unwrap();
+    h.app.shelf.add(&file).unwrap();
+    h.app.show_page(crate::app::SHELF_PAGE);
+    h.hover(H::local(210.0, 65.0), 1.0);
+
+    let drag = |h: &mut H, origin, button| {
+        h.cmds.clear();
+        h.hover(origin, 0.1);
+        h.frame(vec![Event::PointerButton {pos: origin, button, pressed: true, modifiers: Default::default()}]);
+        for dy in [2.0, 12.0, 45.0, 160.0] {
+            let pos = origin + egui::vec2(0.0, dy);
+            h.cursor = Some(pos);
+            h.frame(vec![Event::PointerMoved(pos)]);
+        }
+    };
+    let icon = H::local(210.0, 54.0);
+    h.click(icon);
+    assert!(h.cmds.iter().any(|c| matches!(c, Cmd::Open(path) if path == &file)));
+    for _ in 0..2 {
+        drag(&mut h, icon, PointerButton::Primary);
+        assert_eq!(h.cmds.iter().filter(|c| matches!(c, Cmd::DragFile(p) if *p == file)).count(), 1);
+        assert!(!h.cmds.iter().any(|c| matches!(c, Cmd::Open(_))));
+        // 原生会话接管后，egui 可能收不到释放事件。
+        h.ctx.stop_dragging();
+        h.ctx.input_mut(|input| input.pointer = Default::default());
+        h.frame(vec![]);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "保留原文件");
+    let remove = H::local(233., 39.);
+    drag(&mut h, remove, PointerButton::Primary);
+    assert!(!h.cmds.iter().any(|c| matches!(c, Cmd::DragFile(_))));
+    h.frame(vec![Event::PointerButton {pos: remove + egui::vec2(0., 160.), button: PointerButton::Primary, pressed: false, modifiers: Default::default()}]);
+    assert!(h.app.shelf.items.contains(&file));
+    drag(&mut h, icon, PointerButton::Secondary);
+    assert!(!h.cmds.iter().any(|c| matches!(c, Cmd::DragFile(_))));
+    h.frame(vec![Event::PointerButton {pos: icon, button: PointerButton::Secondary, pressed: false, modifiers: Default::default()}]);
+
+    let content = "一条记录\n含有多行文字";
+    h.app.clipboard.lock().push(content, "09:00");
+    h.app.shelf_tab = 1;
+    let row = H::local(120.0, 44.0);
+    h.hover(row, 0.5);
+    h.click(row);
+    assert!(h.cmds.iter().any(|c| matches!(c, Cmd::Copy(s) if s == content)));
+    drag(&mut h, row, PointerButton::Primary);
+    assert_eq!(h.cmds.iter().filter(|c| matches!(c, Cmd::DragText(s) if s == content)).count(), 1);
+    assert!(!h.cmds.iter().any(|c| matches!(c, Cmd::Copy(_))));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn shelf_fast_drag_keeps_origin_when_raw_mouse_motion_arrives_with_the_press() {
+    use egui::{Event, PointerButton};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut h = H::new();
+    h.app.clipboard.lock().push("第二行", "09:00");
+    h.app.clipboard.lock().push("第一行", "09:01");
+    h.app.show_page(crate::app::SHELF_PAGE);
+    h.app.shelf_tab = 1;
+    let start = H::local(120., 44.);
+    let end = H::local(120., 66.5);
+    h.hover(start, 1.0);
+    let click = |pressed| Event::PointerButton {
+        pos: start, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+    };
+    let mut events = vec![click(true), Event::MouseMoved(end - start), Event::PointerMoved(end)];
+    let motion = crate::macos::drag::defer_motion_after_press(&mut events);
+    assert_eq!(motion.len(), 2);
+    h.frame(events);
+    h.cursor = Some(end);
+    h.frame(motion);
+    let dragged: Vec<_> = h.cmds.iter().filter_map(|c| match c {
+        crate::app::Cmd::DragText(text) => Some(text.as_str()), _ => None,
+    }).collect();
+    assert_eq!(dragged, ["第一行"]);
+    let mut complete = vec![click(true), Event::PointerMoved(start), click(false)];
+    assert!(crate::macos::drag::defer_motion_after_press(&mut complete).is_empty());
 }
 
 #[test]
@@ -6187,40 +6040,6 @@ fn caldav_tasks_are_visible_and_read_only_in_the_island() {
 }
 
 #[test]
-#[cfg(windows)]
-fn caldav_tasks_only_account_works_with_no_calendar_account() {
-    use crate::calendar::{Config, Event, Provider, Task, TaskBatch};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = H::new();
-    h.app.set_page_visible(crate::app::CALENDAR_PAGE, false);
-    h.app.settings.calendar_auto_sync = false;
-    let config = Config { provider: Provider::Custom, username: format!("mock-task-only-{}-{}", std::process::id(), rand_id()), href: None,
-        server: Some("https://example.invalid/dav/".into()) };
-    let batch = || Ok(TaskBatch { tasks: vec![Task { title: "待办专用事项".into(), due: None, completed: false }], warning: String::new(), partial: false });
-    h.app.open_task_calendar_form();
-    h.app.test_task_calendar(config.clone(), "mock-task-password".into());
-    h.app.close_task_calendar_form();
-    h.app.open_task_calendar_form();
-    h.app.test_task_calendar(config.clone(), "mock-task-password".into());
-    h.app.task_calendar_event(Event::TasksTested { id: 1, config: config.clone(), result: batch() });
-    assert!(h.app.task_calendar_testing());
-    assert!(!h.app.settings.calendar_read_tasks);
-    h.app.task_calendar_event(Event::TasksTested { id: 2, config: config.clone(), result: batch() });
-    assert_eq!(crate::calendar::load_task_config().as_ref(), Some(&config));
-    assert!(h.app.calendar_configs().is_empty());
-    assert!(h.app.task_calendar_active());
-    assert!(h.app.settings.calendar_tasks_auto_sync);
-    assert_eq!(h.app.task_calendar_accounts().next(), Some(&config));
-    h.app.task_calendar_event(Event::TasksLoaded { config, dedicated: false, result: Ok(TaskBatch {
-        tasks: vec![], warning: String::new(), partial: false,
-    }) });
-    assert_eq!(h.app.synced_tasks().next().unwrap().title, "待办专用事项");
-    h.app.disconnect_task_calendar();
-    assert!(crate::calendar::load_task_config().is_none());
-    assert!(!h.app.task_calendar_active());
-}
-
-#[test]
 fn caldav_tasks_settings_have_a_separate_connection_entry() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = H::new();
@@ -6252,20 +6071,29 @@ fn caldav_tasks_settings_have_a_separate_connection_entry() {
     h.app.settings_tab = crate::app::PAGE_SETTINGS_TABS[crate::app::CALENDAR_PAGE];
     draw(&mut h, vec![], None);
     assert!(label(&h, "CalDAV 待办").is_none());
+    h.app.calendar.form.show_add_dialog();
+    for _ in 0..3 { draw(&mut h, vec![], None); }
+    assert!(!h.app.calendar.form.open);
+    assert!(label(&h, "本机日历").is_some() && label(&h, "会议提前").is_some());
+    for absent in ["＋ 添加日历", "自动同步", "立即同步", "测试并保存", "输入平台生成的密码"] {
+        assert!(label(&h, absent).is_none(), "当前版本不应显示 {absent}");
+    }
+    let pos = label(&h, "导入 .ics 文件").unwrap();
+    for pressed in [true, false] {
+        draw(&mut h, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        }], None);
+    }
+    assert!(h.app.pending.iter().any(|cmd| matches!(cmd, crate::app::Cmd::CalendarImport)));
     h.app.set_page_visible(crate::app::CALENDAR_PAGE, false);
     h.app.settings_tab = crate::app::PAGE_SETTINGS_TABS[crate::app::TODO_PAGE];
     for _ in 0..3 { draw(&mut h, vec![], None); }
     draw(&mut h, vec![], Some("caldav-task-settings.png"));
     assert!(label(&h, "CalDAV 待办").is_some());
-    let pos = label(&h, "连接待办专用账号").unwrap();
-    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    draw(&mut h, vec![egui::Event::PointerMoved(pos), button(true)], None);
-    draw(&mut h, vec![button(false)], None);
-    for _ in 0..3 { draw(&mut h, vec![], None); }
-    draw(&mut h, vec![], Some("caldav-task-connection.png"));
-    assert!(h.app.task_calendar.form.open);
-    assert!(label(&h, "连接待办 CalDAV").is_some());
-    assert!(label(&h, "3. 岛仔会查找账号里支持同步的待办清单").is_some());
+    assert!(label(&h, "本机待办和到期提醒可正常使用。当前版本暂不支持 CalDAV 待办同步。").is_some());
+    assert!(label(&h, "连接待办专用账号").is_none() && label(&h, "自动同步待办").is_none());
+    assert!(!h.app.task_calendar.form.open);
+    assert!(!h.app.pending.iter().any(|cmd| matches!(cmd, crate::app::Cmd::CalendarTest(..) | crate::app::Cmd::TaskCalendarTest(..))));
 }
 
 #[test]
@@ -8223,111 +8051,6 @@ fn code_copy_confirmation_stays_below_the_island_and_does_not_capture_hover() {
 }
 
 #[test]
-#[cfg(windows)]
-fn smart_shelf_receipt_alert_requires_one_matching_task_and_click() {
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    for (attached, duplicate) in [(true,false),(true,true),(false,false)] {
-        let mut h=H::new();
-        let path=crate::model::config_dir().join("电影票.png");
-        let mut task=crate::model::TodoItem::new("海边的灯塔");
-        task.source_image=attached.then(||path.clone());
-        task.due=Some("2026-10-28 09:40".into());
-        h.app.todos.items.push(task);
-        if duplicate {h.app.todos.items.push(crate::model::TodoItem::new("海边的灯塔"));}
-        for _ in 0..60 {h.frame(vec![]);}
-        assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Reveal(_)|crate::app::Cmd::Open(_))));
-        if attached && !duplicate {
-            h.click_text("定位原图");
-            assert!(h.cmds.contains(&crate::app::Cmd::Reveal(path)));
-            assert!(h.app.notice.is_none());
-        } else {
-            h.click_notice_badge();
-            assert!(!h.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="定位原图")));
-            h.click_text("查看");
-            assert_eq!(h.app.page(),crate::app::TODO_PAGE);
-        }
-    }
-}
-
-#[test]
-#[cfg(windows)]
-fn smart_shelf_errors_clear_when_changing_tabs() {
-    use crate::shelf_smart::SmartShelf;
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.app.settings.clipboard_history=true;
-    h.app.show_page(crate::app::SHELF_PAGE);
-    for tab in [0usize,1] {
-        let (sender,result)=std::sync::mpsc::channel();
-        drop(sender);
-        h.app.shelf_tab=tab;
-        h.app.smart_shelf=SmartShelf::Working{
-            result,_active:std::sync::Arc::new(()),start:std::time::Instant::now(),tab,action:None,
-        };
-        h.hover(H::local(300.,60.),0.8);
-        assert!(matches!(h.app.smart_shelf,SmartShelf::Error(..)));
-        let target=h.ctx.read_response(egui::Id::new(("card",true,("shelf-tab",1-tab)))).unwrap().rect;
-        h.click(target.center());
-        h.frame(vec![]);
-        assert_eq!(h.app.shelf_tab,1-tab);
-        assert!(matches!(h.app.smart_shelf,SmartShelf::Idle));
-    }
-}
-
-#[test]
-#[cfg(windows)]
-fn smart_shelf_asks_before_sending_and_returns_the_full_result() {
-    use crate::shelf_smart::SmartShelf;
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.app.settings.clipboard_history=true;
-    h.app.show_page(crate::app::SHELF_PAGE);
-    h.app.shelf_tab=1;
-    for label in ["译成中文","英文润色"] {
-        h.app.smart_shelf=SmartShelf::Review{text:"Hello".into(),title:"Hello".into(),due:None,path:None};
-        h.hover(H::local(300.,60.),0.8);
-        h.click_text(label);
-        h.frame(vec![]);
-        assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="发送")));
-        let SmartShelf::Confirm{action,text}=std::mem::take(&mut h.app.smart_shelf) else {panic!("需要确认后才能发送");};
-        assert_eq!(text,"Hello");
-        let full="海边的灯塔亮起来了。\n".repeat(12);
-        h.app.smart_shelf=SmartShelf::Output{action,text:full.clone(),offsets:vec![0]};
-        h.frame(vec![]);
-        h.click_text("›");
-        h.frame(vec![]);
-        assert!(matches!(&h.app.smart_shelf,SmartShelf::Output{offsets,..} if offsets.len()==2));
-        h.click_text("复制全文");
-        assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(t) if t==&full)));
-    }
-}
-
-#[test]
-#[cfg(windows)]
-fn smart_shelf_stages_image_task_until_explicit_save() {
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    let path=crate::model::config_dir().join("演示票.png");
-    let due=String::from("2029-01-25 19:30");
-    for save in [false,true] {
-        h.app.show_page(3);
-        h.app.smart_shelf=crate::shelf_smart::SmartShelf::Review{
-            text:"电影票".into(),title:"海边的灯塔".into(),due:Some(due.clone()),path:Some(path.clone())
-        };
-        h.hover(H::local(300.0,60.0),1.0);
-        h.click_text("核对待办");
-        h.hover(H::local(300.0,60.0),0.5);
-        assert!(h.app.task_dialog.is_some()&&h.app.todos.items.is_empty());
-        h.click_text(if save {"保存"}else{"取消"});
-        assert!(h.app.task_dialog.is_none());
-        assert_eq!(h.app.todos.items.len(),usize::from(save));
-    }
-    let saved=crate::model::TodoList::load();
-    assert_eq!(saved.items[0].source_image.as_ref(),Some(&path));
-    assert_eq!(saved.items[0].due.as_ref(),Some(&due));
-}
-
-#[test]
 fn adding_todos_keeps_typing_focus_and_leaves_reminders_optional() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);
@@ -8578,7 +8301,8 @@ fn mail_microsoft_settings_only_explains_unsupported_access(){
     for _ in 0..3{let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));}
     let child=output.lock().unwrap().take().unwrap();
     let texts=child.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Text(t)=>Some(t.galley.text()),_=>None}).collect::<Vec<_>>();
-    assert!(texts.iter().any(|t|t.contains("OAuth")&&t.contains("暂不支持")),"应明确说明微软邮箱的支持状态");
+    assert!(texts.contains(&crate::mail::unavailable_message()));
+    assert!(!h.app.mail.form.open);
     for absent in ["使用 Microsoft 登录","可留空，在浏览器选择账号","输入邮箱授权码","测试连接","保存并开始监控","应用 ID"]{
         assert!(!texts.iter().any(|t|t.contains(absent)),"暂不支持时不应出现误导入口：{absent}");
     }
@@ -8604,14 +8328,10 @@ fn mail_microsoft_custom_host_and_address_disable_password_actions(){
         h.app.mail.form.password.clear();h.app.mail.note.clear();
         for _ in 0..3{let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));}
         let child=output.lock().unwrap().take().unwrap();
-        assert!(child.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==crate::mail::MICROSOFT_UNSUPPORTED)));
+        let reason = crate::mail::unavailable_message();
+        assert!(child.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==reason)));
         for label in ["测试连接","保存并开始监控"]{
-            let point=child.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==label=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap();
-            for pressed in [true,false]{
-                *events.lock().unwrap()=vec![egui::Event::PointerMoved(point),egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}];
-                let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
-            }
-            assert!(h.app.mail.note.is_empty(),"微软云连接的按钮应停用，点击不应再提示填写授权码");
+            assert!(!child.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==label)));
         }
         assert!(h.app.mail.accounts.is_empty());
         assert!(!h.app.pending.iter().any(|cmd|matches!(cmd,crate::app::Cmd::MailTest(..)|crate::app::Cmd::MailSync)));
@@ -9402,7 +9122,14 @@ fn general_settings_controls_fit_when_resizing_to_minimum_width() {
             *capture.lock().unwrap()=Some(ctx.run(input,|ctx|(viewport.viewport_ui_cb)(ctx)));
         });
         // 皮肤与大小在「外观」，位置微调在「位置」。
-        for (tab,labels) in [(7,vec!["打开","已开启"]),(0,vec!["全屏时隐藏","游戏全屏防误触"]),(crate::extras::SETTINGS_TAB_APPEARANCE,vec!["经典","奶油","毛玻璃·浅","毛玻璃·深","悬浮云","恢复默认"]),(crate::extras::SETTINGS_TAB_POSITION,vec!["恢复居中"])] {
+        let header_tab = 8;
+        for (tab,labels) in [
+            (header_tab,vec!["打开","已开启"]),
+            (0,vec!["登录时启动","全屏时隐藏","展开速度"]),
+            (6,vec!["提醒总开关","仅岛上","加系统通知","通知和声音","系统状态"]),
+            (crate::extras::SETTINGS_TAB_APPEARANCE,vec!["经典","奶油","毛玻璃·浅","毛玻璃·深","悬浮云","恢复默认"]),
+            (crate::extras::SETTINGS_TAB_POSITION,vec!["跟随主屏","恢复居中","菜单栏适配"]),
+        ] {
         h.app.settings_tab=tab;
         for _ in 0..3 {let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));}
         let frame=output.lock().unwrap().take().unwrap();
@@ -9411,11 +9138,21 @@ fn general_settings_controls_fit_when_resizing_to_minimum_width() {
                 .unwrap_or_else(||panic!("窗口宽 {width} 时缺少控件 {label}"));
             assert!(shape.clip_rect.contains_rect(shape.shape.visual_bounding_rect()),"窗口宽 {width} 时 {label} 被裁切");
         }
-        if tab==7 {
+        if tab!=header_tab {
+            for shape in &frame.shapes {
+                if let egui::Shape::Text(t)=&shape.shape {
+                    let text=t.galley.text();
+                    for unsupported in ["Windows","Direct3D","游戏全屏防误触","自动避让","截图和录屏","背景模糊","聊天软件","任务栏","系统托盘","输入法切换提示","蓝牙设备连接"] {
+                        assert!(!text.contains(unsupported),"macOS 设置页 {tab} 出现不支持的选项：{text}");
+                    }
+                }
+            }
+        }
+        if tab==header_tab {
             let text_rect=|label:&str|frame.shapes.iter().find_map(|s|match &s.shape {
                 egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect()),_=>None,
             }).unwrap();
-            let description=text_rect("新邮件提醒与验证码；岛上歌词模式显示右侧图标");
+            let description=text_rect("本机日历、日程提醒与 .ics 导入");
             let chip=text_rect("已开启");
             let button=text_rect("打开");
             assert!(description.right()+8.0<=chip.left() && chip.right()<button.left() && button.right()<width,
@@ -9475,11 +9212,16 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                         1=>&[("时间偏移","0.35 秒")],
                         2=>&[("专注","25 分钟"),("休息","5 分钟")],
                         3=>&[("每日目标","2000 ml"),("每次记录","250 ml"),("提醒间隔","45 分钟"),("提醒时段","9 时")],
-                        7=>&[("邮箱","输入邮箱地址"),("授权码","输入邮箱授权码")],
-                        8=>&[("会议提前","15 分钟"),("用户名","输入用户名或粘贴账号信息"),("密码","输入平台生成的密码")],
+                        8=>&[("会议提前","15 分钟")],
                         11=>&[("服务","Codex"),("备注","例如：个人、工作、备用"),("选择该账号的登录文件","选择…")],
                         _=>&[],
                     };
+                    if matches!(tab, 7 | 8) {
+                        let visible = |label: &str| child.shapes.iter().any(|s| matches!(&s.shape,
+                            egui::Shape::Text(t) if t.galley.text() == label && s.clip_rect.contains_rect(t.visual_bounding_rect())));
+                        assert!(visible(if tab == 7 { crate::mail::unavailable_message() } else { "导入 .ics 文件" }));
+                        assert!(!visible("输入邮箱授权码") && !visible("输入平台生成的密码"));
+                    }
                     for (label,value) in pairs {
                         let centers=|needle:&str|child.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==needle=>Some(t.visual_bounding_rect().center().y),_=>None}).collect::<Vec<_>>();
                         let distance=centers(label).iter().flat_map(|a|centers(value).into_iter().map(move|b|(a-b).abs())).fold(f32::INFINITY,f32::min);
@@ -9513,8 +9255,87 @@ fn settings_theme_follows_system_and_preserves_island_style() {
 }
 
 #[test]
+fn about_support_switches_the_visible_recipient_and_releases_hidden_codes() {
+    use crate::extras::SupportAuthor;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.open_settings();
+    h.app.settings_tab = 9;
+    h.ctx.set_embed_viewports(false);
+
+    fn frame(h: &mut H, events: Vec<egui::Event>) {
+        let output = std::sync::Arc::new(Mutex::new(None));
+        let capture = output.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let id = viewport.ids.this;
+            let raw = egui::RawInput {
+                viewport_id: id,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 1000.0))),
+                viewports: std::iter::once((id, egui::ViewportInfo::default())).collect(),
+                events: events.clone(),
+                ..Default::default()
+            };
+            *capture.lock().unwrap() = Some(ctx.run(raw, |ctx| (viewport.viewport_ui_cb)(ctx)));
+        });
+        let _ = h.ctx.run(Default::default(), |ctx| h.app.settings_ui(ctx, false));
+        h.shapes = output.lock().unwrap().take().unwrap().shapes;
+    }
+    fn label(h: &H, name: &str) -> Rect {
+        let shape = h.shapes.iter().find(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == name)).unwrap_or_else(|| panic!("找不到 {name}"));
+        let rect = shape.shape.visual_bounding_rect();
+        assert!(shape.clip_rect.contains_rect(rect), "最窄窗口中 {name} 被裁切");
+        rect
+    }
+    fn click(h: &mut H, name: &str) {
+        let pos = label(h, name).center();
+        for pressed in [true, false] {
+            frame(h, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            }]);
+        }
+        frame(h, vec![]);
+    }
+    let check = |h: &H, expected| {
+        let id = egui::Id::new("support-author-open");
+        assert!(h.ctx.data(|d| d.get_temp::<SupportAuthor>(id)) == expected);
+        let count = h.ctx.tex_manager().read().allocated()
+            .filter(|(_, meta)| matches!(meta.name.as_str(), "微信支付" | "支付宝")).count();
+        assert_eq!(count, if expected.is_some() { 2 } else { 0 });
+    };
+
+    for _ in 0..3 { frame(&mut h, vec![]); }
+    #[cfg(target_os = "macos")]
+    {
+        label(&h, "macOS 版");
+        label(&h, "检查更新");
+        assert!(!h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+            if matches!(text.galley.text(), "自动更新" | "收集诊断"))));
+        click(&mut h, "打开诊断目录");
+        assert!(h.app.pending.iter().any(|command| matches!(command,
+            crate::app::Cmd::Open(path) if path == &crate::model::config_dir().join("diagnostics"))));
+    }
+    let original = label(&h, "请原作者小唐喝杯咖啡");
+    let fork = label(&h, "请二开作者Gerbee喝杯咖啡");
+    assert!(original.bottom() < fork.top());
+    click(&mut h, "请喝咖啡 · 支持 Gerbee");
+    check(&h, Some(SupportAuthor::Gerbee));
+    assert!(label(&h, "请二开作者Gerbee喝杯咖啡").bottom() < label(&h, "微信支付").top());
+    click(&mut h, "请喝咖啡 · 支持小唐");
+    check(&h, Some(SupportAuthor::Xiaotang));
+    assert!(label(&h, "支付宝").bottom() < label(&h, "请二开作者Gerbee喝杯咖啡").top());
+    click(&mut h, "返回");
+    check(&h, None);
+    click(&mut h, "请喝咖啡 · 支持 Gerbee");
+    h.app.settings_tab = 0;
+    frame(&mut h, vec![]);
+    check(&h, None);
+}
+
+#[test]
 #[ignore = "按需导出关于页支持作者预览"]
 fn about_support_preview() {
+    use crate::extras::SupportAuthor;
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_SUPPORT_PREVIEW_DIR").expect("需指定预览目录"));
     std::fs::create_dir_all(&dest).unwrap();
@@ -9522,15 +9343,19 @@ fn about_support_preview() {
     let output=std::sync::Arc::new(std::sync::Mutex::new(None));let capture=output.clone();
     egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
         let id=viewport.ids.this;
-        let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,560.0))),
+        let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(944.0,900.0))),
             viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(1.0),..Default::default()})).collect(),..Default::default()};
         *capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));
     });
-    let mut raster=crate::preview_raster::Raster::new(690,560);
-    for dark in [true,false] { for (mode,open,wall) in [("closed",false,false),("open",true,false),("wall",false,true)] {
+    let mut raster=crate::preview_raster::Raster::new(944,900);
+    for dark in [true,false] { for (mode,open,wall) in [
+        ("closed",None,false), ("open",Some(SupportAuthor::Xiaotang),false),
+        ("gerbee",Some(SupportAuthor::Gerbee),false), ("wall",None,true),
+    ] {
         h.app.settings.settings_theme=if dark{crate::settings_theme::SettingsTheme::Dark}else{crate::settings_theme::SettingsTheme::Light};
         h.ctx.data_mut(|data|{
-            data.insert_temp(egui::Id::new("support-author-open"),open);
+            let id=egui::Id::new("support-author-open");
+            if let Some(author)=open { data.insert_temp(id,author); } else { data.remove::<SupportAuthor>(id); }
             data.insert_temp(egui::Id::new("support-author-wall"),wall);
         });
         for frame in 0..4 {
@@ -9541,29 +9366,29 @@ fn about_support_preview() {
                 raster.buf.fill([0.0,0.0,0.0,1.0]);
                 raster.draw(&h.ctx.tessellate(child.shapes.clone(),child.pixels_per_point),child.pixels_per_point);
                 let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
-                image::save_buffer(dest.join(format!("about-{}-{mode}.png",if dark{"dark"}else{"light"})),&rgba,690,560,image::ColorType::Rgba8).unwrap();
+                image::save_buffer(dest.join(format!("about-{}-{mode}.png",if dark{"dark"}else{"light"})),&rgba,944,900,image::ColorType::Rgba8).unwrap();
                 let has_wechat=child.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()=="微信支付"));
-                assert_eq!(has_wechat,open);
+                assert_eq!(has_wechat,open.is_some());
                 if wall {
                     assert!(child.shapes.iter().any(|shape| matches!(&shape.shape,egui::Shape::Rect(image)
                         if image.brush.is_some() && image.rect.width()>350.0 && image.rect.height()>450.0)),
                         "感谢墙应撑满可用宽度，超出窗口的部分可滚动查看");
                 }
                 let labels: &[&str] = match mode {
-                    "closed" => &["请喝咖啡 · 支持作者", "完全自愿 · 感谢每一份支持 · 不影响功能使用", "最近支持", "查看感谢墙 →"],
-                    "open" => &["返回", "完全自愿 · 感谢每一份支持 · 不影响功能使用"],
+                    "closed" => &["检查更新", "请原作者小唐喝杯咖啡", "请二开作者Gerbee喝杯咖啡", "请喝咖啡 · 支持小唐", "请喝咖啡 · 支持 Gerbee", "完全自愿 · 感谢每一份支持 · 不影响功能使用", "最近支持", "查看感谢墙 →"],
+                    "open" => &["请原作者小唐喝杯咖啡", "微信支付", "支付宝", "返回", "完全自愿 · 感谢每一份支持 · 不影响功能使用"],
+                    "gerbee" => &["请二开作者Gerbee喝杯咖啡", "微信支付", "支付宝", "返回", "查看感谢墙 →"],
                     _ => &["感谢墙", "← 返回", "按累计支持排序"],
                 };
                 for &label in labels {
                     let shape=child.shapes.iter().find(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()==label)).unwrap_or_else(||panic!("{mode} 状态的控件必须可见：{label}"));
-                    assert!(shape.clip_rect.contains_rect(shape.shape.visual_bounding_rect()),"默认窗口中内容不能被裁切：{label}");
+                    assert!(shape.clip_rect.contains_rect(shape.shape.visual_bounding_rect()),"关于页预览中的内容不能被裁切：{label}");
                 }
             }
             raster.free_textures(&root.textures_delta);raster.free_textures(&child.textures_delta);
         }
     } }
 }
-
 
 #[test]
 fn mail_report_open_settings_matrix() {
@@ -9614,60 +9439,42 @@ fn mail_report_save_and_failure_paths() {
         let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
         h.shapes=output.lock().unwrap().take().unwrap().shapes;
     }
-    fn click(h:&mut H,label:&str){
-        frame(h,vec![]);frame(h,vec![]);
-        let point=h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==label=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap();
-        frame(h,vec![egui::Event::PointerMoved(point)]);
-        for pressed in [true,false]{frame(h,vec![egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);}
+    use crate::mail::{self, Event, Provider, Status};
+    let email = "probe@example.invalid";
+    let password = "synthetic-test-secret";
+    let reason = mail::unavailable_message();
+    assert!(reason.contains("无法保存") && reason.contains("授权码"));
+    assert_eq!(mail::secrets::save(email, password).unwrap_err(), reason);
+    assert_eq!(mail::secrets::load(email).unwrap_err(), reason);
+    h.app.mail.form.provider = Provider::Gmail;
+    h.app.mail.form.email = email.into();
+    h.app.mail.form.password = password.into();
+    for _ in 0..3 { frame(&mut h, vec![]); }
+    let labels = h.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => Some(text.galley.text()), _ => None,
+    }).collect::<Vec<_>>();
+    assert!(labels.contains(&reason));
+    for absent in ["Windows", "获取授权码", "保存后自动连接", "＋ 添加邮箱", "输入邮箱授权码", "测试连接", "保存并开始监控"] {
+        assert!(!labels.iter().any(|s| s.contains(absent)), "不支持收信时不应显示 {absent}");
     }
-    for button in ["测试连接","保存并开始监控"] {
-        h.app.mail.form.email.clear();h.app.mail.form.password.clear();click(&mut h,button);
-        assert_eq!(h.app.mail.note,"请先填邮箱地址");
-        h.app.mail.form.email="probe@example.invalid".into();click(&mut h,button);
-        assert!(h.app.mail.note.contains("请先填授权码"));assert!(h.app.mail.accounts.is_empty());
-    }
-    let email=format!("daozai-crash-probe-{}@example.invalid",std::process::id());
-    struct Cleanup(String);impl Drop for Cleanup{fn drop(&mut self){crate::mail::secrets::delete(&self.0);}}
-    let _cleanup=Cleanup(email.clone());
-    h.app.mail.form.email=email.clone();h.app.mail.form.password="synthetic-test-secret".into();
-    click(&mut h,"保存并开始监控");
-    assert_eq!(h.app.mail.accounts.len(),1);assert!(h.app.mail.form.password.is_empty());
-    assert_eq!(crate::mail::load_accounts()[0].email,email);
-    assert_eq!(crate::mail::secrets::load(&email).unwrap(),"synthetic-test-secret");
-    h.app.mail_event(crate::mail::Event::Status{account:email.clone(),status:crate::mail::Status::Failed("模拟认证失败".into())});frame(&mut h,vec![]);
-    h.app.mail.form.password="synthetic-test-secret".into();click(&mut h,"测试连接");
-    assert_eq!(h.app.mail.testing.as_deref(),Some(email.as_str()));
-    h.app.mail_event(crate::mail::Event::Test{account:email,ok:false,note:"模拟网络超时".into()});frame(&mut h,vec![]);
-    assert!(h.app.mail.testing.is_none());assert!(h.app.mail.note.contains("模拟网络超时"));
-
-    let gmail = format!("daozai-gmail-route-{}-{}@example.invalid", std::process::id(), rand_id());
-    let _cleanup_gmail = Cleanup(gmail.clone());
-    h.app.mail.form.provider = crate::mail::Provider::Gmail;
-    h.app.mail.form.email = gmail.clone();
-    h.app.mail.form.password = "synthetic-gmail-secret".into();
-    click(&mut h, "直连（默认）");
-    click(&mut h, "使用 Windows 手动代理");
-    click(&mut h, "测试连接");
-    let tested = h.app.pending.iter().find_map(|cmd| match cmd {
-        crate::app::Cmd::MailTest(account, _) if account.email == gmail => Some(account.clone()),
-        _ => None,
-    }).unwrap();
-    assert!(tested.use_windows_proxy);
-    click(&mut h, "保存并开始监控");
-    let saved = crate::mail::load_accounts();
-    assert_eq!(saved.iter().find(|account| account.email == gmail), Some(&tested));
-    assert!(h.app.mail.form.use_windows_proxy, "账号保存后弹窗里的测试仍应使用原连接方式");
-    assert!(!saved[0].use_windows_proxy);
-    assert_eq!(crate::mail::secrets::load(&gmail).unwrap(), "synthetic-gmail-secret");
-
-    h.app.mail.form.open = false;
-    click(&mut h, "使用 Windows 手动代理");
-    click(&mut h, "直连（默认）");
-    assert!(!h.app.mail.form.open && h.app.mail.form.password.is_empty());
-    let changed = crate::mail::load_accounts();
-    assert_eq!(changed[0], saved[0]);
-    assert!(!changed.iter().find(|account| account.email == gmail).unwrap().use_windows_proxy);
-    assert_eq!(crate::mail::secrets::load(&gmail).unwrap(), "synthetic-gmail-secret");
+    assert!(!h.app.mail.form.open && h.app.mail.testing.is_none() && h.app.mail.form.password.is_empty());
+    assert!(h.app.mail.accounts.is_empty() && mail::load_accounts().is_empty());
+    assert!(!crate::model::config_dir().join("mail-accounts.json").exists());
+    assert!(!h.app.pending.iter().any(|cmd| matches!(cmd, crate::app::Cmd::MailTest(..) | crate::app::Cmd::MailSync)));
+    // 旧配置绕过表单时也必须收到失败回执，不能一直停在「正在测试连接」。
+    let account = mail::Account { email: email.into(), provider: Provider::Gmail,
+        custom: None, enabled: true, use_windows_proxy: false };
+    let service = mail::Service::start();
+    service.sync(std::slice::from_ref(&account), 60);
+    service.test(account.clone(), password.into());
+    service.manage(crate::mail_manage::Request {
+        account, folder: crate::mail_manage::Folder::Inbox, validity: None,
+        known: vec![], extra: vec![], action: crate::mail_manage::Action::Load,
+    });
+    assert!(matches!(service.try_recv(), Some(Event::Status { status: Status::Failed(msg), .. }) if msg == reason));
+    assert!(matches!(service.try_recv(), Some(Event::Test { ok: false, note, .. }) if note == reason));
+    assert!(matches!(service.try_recv(), Some(Event::Managed(crate::mail_manage::Completed { result: Err(msg), .. })) if msg == reason));
+    assert!(service.try_recv().is_none());
 }
 
 #[test]
@@ -12378,32 +12185,6 @@ fn weather_settings_preview(){
 }
 
 #[test]
-#[cfg(windows)]
-fn settings_window_memory_restores_only_the_child_viewport_and_keeps_live_resizing(){
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();h.ctx.set_embed_viewports(false);h.app.open_settings();
-    let original=(h.app.settings.island_size,h.app.settings.dock,h.app.settings.display_id.clone());
-    let size=std::sync::Arc::new(std::sync::Mutex::new(egui::vec2(900.0,600.0)));
-    let resized=size.clone();
-    egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
-        let id=viewport.ids.this;let size=*resized.lock().unwrap();
-        let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),
-            viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(1.0),
-                inner_rect:Some(Rect::from_min_size(egui::pos2(100.0,140.0),size)),
-                outer_rect:Some(Rect::from_min_size(egui::pos2(92.0,100.0),size+egui::vec2(16.0,48.0))),..Default::default()})).collect(),..Default::default()};
-        let _=ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx));
-    });
-    let frame=|h:&mut H|h.ctx.run(egui::RawInput{viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(1.75),..Default::default()})).collect(),..Default::default()},|ctx|h.app.settings_ui(ctx,false));
-    let _=frame(&mut h);h.app.settings_open=false;let _=frame(&mut h);
-    *size.lock().unwrap()=egui::vec2(690.0,560.0);h.app.open_settings();let root=frame(&mut h);
-    assert!(root.viewport_output.iter().filter(|(id,_)|**id!=egui::ViewportId::ROOT).flat_map(|(_,v)|&v.commands).any(|c|matches!(c,egui::ViewportCommand::OuterPosition(_))),"重开时应恢复子窗口");
-    assert!(!root.viewport_output.get(&egui::ViewportId::ROOT).unwrap().commands.iter().any(|c|matches!(c,egui::ViewportCommand::OuterPosition(_)|egui::ViewportCommand::InnerSize(_))));
-    *size.lock().unwrap()=egui::vec2(1100.0,700.0);let live=frame(&mut h);
-    assert!(!live.viewport_output.values().flat_map(|v|&v.commands).any(|c|matches!(c,egui::ViewportCommand::InnerSize(_))),"正常拖动不能每帧强制恢复旧尺寸");
-    assert_eq!((h.app.settings.island_size,h.app.settings.dock,h.app.settings.display_id.clone()),original);
-}
-
-#[test]
 fn quota_acceptance_monthly_limit_is_visible_on_the_card() {
     use crate::quota::{Provider,Account,plans};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
@@ -12548,8 +12329,6 @@ fn quota_cc_switch_general_and_custom_connections_render_in_both_themes(){
         h.app.quota_close_connection();assert!(h.app.quota.relay_script.is_empty()&&h.app.quota.api_key.is_empty());
     }}
 }
-
-
 
 #[test]
 fn quota_acceptance_grouped_connections_preserve_saved_sources() {
@@ -12849,7 +12628,6 @@ fn every_module_settings_tab_maps_to_its_page(){
     assert_eq!(crate::app::PAGE_SETTINGS_TABS[crate::app::TIME_ISLAND_PAGE],crate::extras::SETTINGS_TAB_TIME_ISLAND);
 }
 
-
 #[test]
 fn performance_badge_opens_overview_and_drills_into_details() {
     use crate::{app::PERFORMANCE_PAGE,bar_layout::PERFORMANCE,performance::{BarStyle,View},performance_ui::{overview_card_center,view_tab_center,BACK}};
@@ -12864,9 +12642,9 @@ fn performance_badge_opens_overview_and_drills_into_details() {
     assert_eq!(h.app.debug_state(),(PERFORMANCE_PAGE,true));
     assert_eq!(h.app.performance.view,None,"展开先显示设置里的总览");
     let tap=|h:&mut H,(x,y):(f32,f32)|{h.hover(H::local(x,y),0.8);h.click(H::local(x,y));};
-    tap(&mut h,overview_card_center(View::Gpu));
-    assert_eq!(h.app.performance.view,Some(View::Gpu),"点总览卡片进入对应详情");
-    tap(&mut h,view_tab_center(3));
+    tap(&mut h,overview_card_center(View::Memory));
+    assert_eq!(h.app.performance.view,Some(View::Memory),"点总览卡片进入对应详情");
+    tap(&mut h,view_tab_center(2));
     assert_eq!(h.app.performance.view,Some(View::Disk),"详情页签可以横向切换");
     tap(&mut h,(BACK[0]+BACK[2]/2.,BACK[1]+BACK[3]/2.));
     assert_eq!(h.app.performance.view,Some(View::Overview),"返回键回到总览");
@@ -12886,10 +12664,10 @@ fn wide_resident_island_stays_inside_the_window_region_while_morphing() {
     use crate::performance::{BarStyle,Metric};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
+    h.quota_accounts(6);
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
-    h.app.settings.performance_temperature=true;
-    h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
+    h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
     for _ in 0..30 {h.frame(vec![]);}
     assert!(h.app.resident.target.width>PW+20.0,"常驻条要比展开面板宽：{}",h.app.resident.target.width);
     let mut widest=0.0_f32;
@@ -12910,13 +12688,12 @@ fn wide_resident_island_keeps_its_width_between_open_pages() {
 
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = H::new();
+    h.quota_accounts(6);
     h.ctx.set_pixels_per_point(2.0);
     h.app.set_page_visible(BLUETOOTH_PAGE, true);
     h.app.set_page_visible(PERFORMANCE_PAGE, true);
     h.app.settings.performance_bar = BarStyle::Custom;
-    h.app.settings.performance_temperature = true;
     h.app.settings.performance_metrics = Metric::ALL.iter()
-        .filter(|metric| metric.bit() & Metric::POWER_MASK == 0)
         .fold(0, |bits, metric| bits | metric.bit());
     for _ in 0..30 { h.frame(vec![]); }
     assert!(h.app.resident.target.width > PW + 20.0);
@@ -12936,80 +12713,6 @@ fn wide_resident_island_keeps_its_width_between_open_pages() {
             assert!((current - width).abs() < 1.0, "展开状态切页：{width} → {current}");
         }
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn mcp_setup_selects_client_and_enables_on_explicit_copy() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let mut h = H::new();
-
-    fn draw(h: &mut H, events: Vec<egui::Event>) -> egui::FullOutput {
-        h.t += 1.0 / 60.0;
-        h.ctx.run(egui::RawInput {
-            time: Some(h.t),
-            events,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(620.0, 560.0))),
-            ..Default::default()
-        }, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| h.app.mcp_settings(ui));
-        })
-    }
-
-    fn label(output: &egui::FullOutput, name: &str) -> Option<Rect> {
-        output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == name => Some(text.visual_bounding_rect()),
-            _ => None,
-        })
-    }
-
-    fn click(h: &mut H, name: &str) -> egui::FullOutput {
-        let output = draw(h, vec![]);
-        let point = label(&output, name).unwrap_or_else(|| panic!("未找到 MCP 控件：{name}")).center();
-        let input = |pressed| vec![egui::Event::PointerMoved(point), egui::Event::PointerButton {
-            pos: point, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
-        }];
-        draw(h, input(true));
-        draw(h, input(false))
-    }
-
-    fn copied(output: &egui::FullOutput) -> &str {
-        output.platform_output.commands.iter().find_map(|command| match command {
-            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
-            _ => None,
-        }).expect("应复制客户端配置")
-    }
-
-    let output = draw(&mut h, vec![]);
-    assert!(label(&output, "工具权限").is_none());
-    for example in [
-        "写入待办 · “把会议纪要里的行动项加到岛仔待办”",
-        "到点提醒 · “明天下午 3 点提醒我交周报”",
-        "查询日程 · “查一下岛仔里今天有哪些日程”",
-        "专注计时 · “开始 25 分钟专注”或“暂停计时”",
-    ] {
-        assert!(label(&output, example).is_some());
-    }
-    click(&mut h, "WorkBuddy");
-    assert!(!h.app.settings.mcp.enabled());
-    let output = click(&mut h, "启用并复制配置");
-    let json: serde_json::Value = serde_json::from_str(copied(&output)).unwrap();
-    assert_eq!(json["mcpServers"]["daozai"]["args"][0], "--mcp");
-    assert_eq!(h.app.settings.mcp, crate::mcp::Permissions::ALL);
-    for client in ["Qoder", "通用 JSON"] {
-        click(&mut h, client);
-        let output = click(&mut h, "复制配置");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(copied(&output)).unwrap(), json);
-    }
-    assert!(label(&draw(&mut h, vec![]), "查询日程").is_none());
-
-    h.app.settings.mcp.calendar_read = false;
-    click(&mut h, "Codex");
-    let output = click(&mut h, "复制配置");
-    assert!(copied(&output).starts_with("[mcp_servers.daozai]"));
-    assert!(!h.app.settings.mcp.calendar_read, "复制配置不改变已有权限");
-    click(&mut h, "停用服务");
-    assert!(!h.app.settings.mcp.enabled());
 }
 
 #[test]
@@ -13038,11 +12741,11 @@ fn long_island_hover_keeps_open_at_the_original_edge() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for dock in [Dock::Top,Dock::Bottom,Dock::Left,Dock::Right] {
         let mut h=H::new();
+        h.quota_accounts(6);
         h.app.settings.dock=dock;
         h.app.set_page_visible(PERFORMANCE_PAGE,true);
         h.app.settings.performance_bar=BarStyle::Custom;
-        h.app.settings.performance_temperature=true;
-        h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
+        h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
         let frame=|h:&mut H,cursor| {
             if dock.is_side() { side_frame(h,cursor).hit }
             else { h.cursor=cursor; h.frame(vec![]); h.hit }
@@ -13092,7 +12795,7 @@ fn long_island_hover_keeps_open_at_the_original_edge() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
 #[test]
 fn performance_program_list_scrolls_under_the_wheel_without_turning_pages() {
     use crate::{app::PERFORMANCE_PAGE,performance::{Process,View},performance_ui::list_area};
@@ -13119,7 +12822,7 @@ fn performance_program_list_scrolls_under_the_wheel_without_turning_pages() {
     assert_ne!(h.app.page,PERFORMANCE_PAGE,"列表外的滚轮仍然翻页");
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
 #[test]
 fn performance_keeps_sampling_across_hidden_and_open_views() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
@@ -13142,7 +12845,7 @@ fn performance_keeps_sampling_across_hidden_and_open_views() {
     assert!(h.app.performance.history.is_empty());
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore="读取一分钟实际性能数据，导出常驻与展开预览"]
 fn performance_gallery() {
@@ -13154,7 +12857,7 @@ fn performance_gallery() {
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     let start=std::time::Instant::now();
     while start.elapsed().as_secs()<61 {
-        h.app.performance.tick(true,true,true,true,&h.ctx);
+        h.app.performance.tick(true,true,true,&h.ctx);
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
     let today=chrono::Local::now().date_naive().to_string();
@@ -13175,9 +12878,9 @@ fn performance_gallery() {
     h.app.performance.view=Some(View::Overview);
     shoot_feature(&mut h,&mut raster,&dir,"overview-hover",40,Some(H::local(80.,90.)),&today);
     h.app.performance.view=None;
-    let all_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
+    let all_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
     h.app.settings.performance_metrics=all_metrics;
-    h.app.settings.performance_metric_order=vec![Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write];
+    h.app.settings.performance_metric_order=vec![Metric::Cpu,Metric::Ram,Metric::Download,Metric::Read,Metric::Upload,Metric::Write];
     for style in BarStyle::ALL {
         h.app.settings.performance_bar=style;
         shoot_feature(&mut h,&mut raster,&dir,style.key(),240,None,&today);
@@ -13196,7 +12899,7 @@ fn performance_gallery() {
         ("settings-light",crate::settings_theme::SettingsTheme::Light,BarStyle::Gauges),
         ("settings-custom",crate::settings_theme::SettingsTheme::Dark,BarStyle::Custom)] {
         h.app.settings.settings_theme=theme;h.app.settings.performance_bar=style;
-        h.app.settings.performance_metrics=if style==BarStyle::Custom {all_metrics & !Metric::GpuTemp.bit()} else {7};
+        h.app.settings.performance_metrics=if style==BarStyle::Custom {all_metrics} else {Metric::DEFAULT_MASK};
         for frame in 0..3 {
             let root=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
             let child=output.lock().unwrap().take().unwrap();
@@ -13223,19 +12926,17 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
     let mut h=H::new();
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
-    h.app.settings.performance_temperature=true;
     for (metrics, reordered, width, height) in [
         (vec![], false, 0., 0.),
         (vec![Metric::Ram], false, 52., 23.),
         (vec![Metric::Upload], false, 66., 23.),
         (vec![Metric::Write], false, 66., 23.),
         (vec![Metric::Ram, Metric::Upload, Metric::Write], false, 184., 69.),
-        (vec![Metric::GpuTemp, Metric::Upload, Metric::Download, Metric::Read, Metric::Write], false, 200., 69.),
-        (Metric::ALL.into_iter().filter(|m| m.bit() & Metric::POWER_MASK == 0).collect(), false, 320., 184.),
-        (vec![Metric::Download, Metric::Upload, Metric::CpuTemp], true, 134., 46.),
+        (vec![Metric::Upload, Metric::Download, Metric::Read, Metric::Write], false, 132., 46.),
+        (Metric::ALL.to_vec(), false, 184., 92.),
+        (vec![Metric::Download, Metric::Upload, Metric::Cpu], true, 118., 46.),
         (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 184., 115.),
-        (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
-            Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 322., 230.),
+        (vec![Metric::Upload, Metric::Cpu, Metric::Read, Metric::Download, Metric::Write, Metric::Ram], true, 198., 138.),
     ] {
         let mask=metrics.iter().fold(0,|bits,m|bits|m.bit());
         let order=if reordered {metrics.as_slice()} else {&[]};
@@ -13268,15 +12969,12 @@ fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.settings.performance_bar=BarStyle::Custom;
-    h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|mask,m|mask | m.bit());
+    h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|mask,m|mask | m.bit());
     h.app.settings.performance_metric_order=vec![
-        Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,
-        Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write,
+        Metric::Cpu,Metric::Ram,Metric::Download,Metric::Read,Metric::Upload,Metric::Write,
     ];
     h.app.performance.latest.cpu=Some(11.);
-    h.app.performance.latest.gpu=Some(22.);
     h.app.performance.latest.memory=Some((33,100));
-    h.app.performance.latest.video_memory=Some((1 << 30,2 << 30));
     h.app.performance.latest.network=[Some(401.),Some(602.)];
     h.app.performance.latest.disk=[Some(503.),Some(704.)];
 
@@ -13298,7 +12996,7 @@ fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
     };
     let position=|h:&H,value:&str|{
         let clip=h.shapes.iter().find_map(|s|match &s.shape {
-            egui::Shape::Text(t) if t.galley.text()=="显存" && s.clip_rect.height()<=31.=>Some(s.clip_rect),
+            egui::Shape::Text(t) if t.galley.text()=="CPU" && s.clip_rect.height()<=31.=>Some(s.clip_rect),
             _=>None,
         }).expect("找到自由搭配的预览或顶栏");
         h.shapes.iter().filter(|s|s.clip_rect==clip).find_map(|s|match &s.shape {
@@ -13312,13 +13010,12 @@ fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
     };
     let columns=[
         [("CPU","11%"),("内存","33%")],
-        [("↓","401 B/s"),("显存","1.0 GB")],
-        [("GPU","22%"),("读","503 B/s")],
+        [("↓","401 B/s"),("读","503 B/s")],
         [("↑","602 B/s"),("写","704 B/s")],
     ];
     let mask=h.app.settings.performance_visible_metrics();
-    assert_eq!(BarStyle::Custom.width(mask,&h.app.settings.performance_metric_order),252.);
-    assert_eq!(BarStyle::Custom.side_height(mask,&h.app.settings.performance_metric_order),184.);
+    assert_eq!(BarStyle::Custom.width(mask,&h.app.settings.performance_metric_order),184.);
+    assert_eq!(BarStyle::Custom.side_height(mask,&h.app.settings.performance_metric_order),138.);
     for preview in [false,true] {
         draw(&mut h,preview);
         let mut prior_right=0.;
@@ -13355,7 +13052,7 @@ fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
         egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect().center().y),
         _=>None,
     }).expect(label);
-    let labels=["CPU","内存","下载","显存","GPU","磁盘读","上传","磁盘写"];
+    let labels=["CPU","内存","下载","磁盘读","上传","磁盘写"];
     for (idx,label) in labels.into_iter().enumerate() {
         assert!((side_y(label)-side_y("CPU")-idx as f32*23.).abs()<0.5,"侧边指标独立占位并遵循排序");
     }
@@ -13427,7 +13124,7 @@ fn performance_custom_chips_reorder_and_preview_during_drag() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.settings.performance_bar=BarStyle::Custom;
-    let mask=Metric::Cpu.bit() | Metric::Gpu.bit() | Metric::Upload.bit();
+    let mask=Metric::Cpu.bit() | Metric::Ram.bit() | Metric::Upload.bit();
     h.app.settings.performance_metrics=mask;
     let draw=|h:&mut H,events|{
         h.t+=0.02;
@@ -13446,31 +13143,31 @@ fn performance_custom_chips_reorder_and_preview_during_drag() {
     let center=|points:&[Pos2],metric:Metric|points[Metric::ALL.iter().position(|&m|m==metric).unwrap()];
     let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
     let positions=draw(&mut h,vec![]);
-    let (from,to)=(center(&positions,Metric::Gpu),center(&positions,Metric::Cpu));
+    let (from,to)=(center(&positions,Metric::Ram),center(&positions,Metric::Cpu));
     let label=|h:&H,metric:Metric,preview:bool|h.shapes.iter().find_map(|s|match &s.shape {
         egui::Shape::Text(t) if t.galley.text()==metric.label() => {
             let point=t.visual_bounding_rect().center();
-            ((point.y < to.y-14.)==preview).then_some(point)
+            (point.y < to.y+60. && (point.y < to.y-14.)==preview).then_some(point)
         }
         _=>None,
     });
     let preview_x=|h:&H,metric:Metric|label(h,metric,true).unwrap().x;
-    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu),"无实时读数时也应显示实际排列的指标");
-    let grip=label(&h,Metric::Gpu,false).unwrap()-from;
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Ram),"无实时读数时也应显示实际排列的指标");
+    let grip=label(&h,Metric::Ram,false).unwrap()-from;
 
     draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
     let positions=draw(&mut h,vec![egui::Event::PointerMoved(to)]);
-    assert_eq!(center(&positions,Metric::Gpu),to,"拖动期间指标已经移入目标位置");
+    assert_eq!(center(&positions,Metric::Ram),to,"拖动期间指标已经移入目标位置");
     assert_eq!(center(&positions,Metric::Cpu),from,"其余指标在松手前让位");
-    assert!(preview_x(&h,Metric::Gpu)<preview_x(&h,Metric::Cpu),"预览在当帧同步暂时顺序");
+    assert!(preview_x(&h,Metric::Ram)<preview_x(&h,Metric::Cpu),"预览在当帧同步暂时顺序");
     assert!(h.app.settings.performance_metric_order.is_empty(),"松手前不写入顺序");
 
     let between=to+egui::vec2(10.,8.);
     draw(&mut h,vec![egui::Event::PointerMoved(between)]);
-    assert!(label(&h,Metric::Gpu,false).unwrap().distance(between+grip)<1.,"拖动指标跟随指针，而非停在槽位中心");
+    assert!(label(&h,Metric::Ram,false).unwrap().distance(between+grip)<1.,"拖动指标跟随指针，而非停在槽位中心");
 
     draw(&mut h,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
-    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu),"取消后预览恢复");
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Ram),"取消后预览恢复");
     draw(&mut h,vec![button(between,false)]);
     assert!(h.app.settings.performance_metric_order.is_empty());
     assert_eq!(h.app.settings.performance_metrics,mask);
@@ -13480,58 +13177,31 @@ fn performance_custom_chips_reorder_and_preview_during_drag() {
     let outside=egui::pos2(to.x,to.y+280.);
     draw(&mut h,vec![egui::Event::PointerMoved(outside),button(outside,false)]);
     assert!(h.app.settings.performance_metric_order.is_empty(),"在指标区域外释放会取消拖动");
-    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu));
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Ram));
 
     draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
     draw(&mut h,vec![egui::Event::PointerMoved(to)]);
     let positions=draw(&mut h,vec![button(to,false)]);
-    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Gpu));
-    assert!(preview_x(&h,Metric::Gpu)<preview_x(&h,Metric::Cpu));
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Ram));
+    assert!(preview_x(&h,Metric::Ram)<preview_x(&h,Metric::Cpu));
     assert_eq!(h.app.settings.performance_metrics,mask);
 
-    let point=center(&positions,Metric::Gpu);
+    let point=center(&positions,Metric::Ram);
     draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
     let positions=draw(&mut h,vec![button(point,false)]);
-    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Gpu.bit());
-    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Gpu));
-    assert!(label(&h,Metric::Gpu,true).is_none());
+    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Ram.bit());
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Ram));
+    assert!(label(&h,Metric::Ram,true).is_none());
 
-    let point=center(&positions,Metric::CpuTemp);
-    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
-    draw(&mut h,vec![button(point,false)]);
-    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Gpu.bit(),"温度监测关闭时禁止选择温度");
-
-    let switch=h.shapes.iter().find_map(|s|match &s.shape {
-        egui::Shape::Rect(r) if r.rect.size()==egui::vec2(34.,20.)=>Some(r.rect.center()),
-        _=>None,
-    }).unwrap();
-    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
-    draw(&mut h,vec![button(switch,false)]);
-    assert!(h.app.settings.performance_temperature);
-    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
-    draw(&mut h,vec![button(point,false)]);
-    assert_eq!(h.app.settings.performance_metrics,(mask & !Metric::Gpu.bit()) | Metric::CpuTemp.bit());
-    assert!(label(&h,Metric::CpuTemp,true).is_some());
-
-    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
-    draw(&mut h,vec![button(switch,false)]);
-    assert!(!h.app.settings.performance_temperature);
-    assert!(label(&h,Metric::CpuTemp,true).is_none());
-    assert!(label(&h,Metric::CpuTemp,false).is_some());
     h.app.settings.save();
     let loaded=crate::model::Settings::load();
-    assert!(!loaded.performance_temperature);
-    assert_eq!(loaded.performance_metrics & Metric::CpuTemp.bit(),Metric::CpuTemp.bit());
     assert_eq!(loaded.performance_metrics,h.app.settings.performance_metrics);
     assert_eq!(loaded.performance_metric_order,h.app.settings.performance_metric_order);
-
-    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
-    let positions=draw(&mut h,vec![button(switch,false)]);
-    let gpu=center(&positions,Metric::Gpu);
-    draw(&mut h,vec![egui::Event::PointerMoved(gpu),button(gpu,true)]);
-    draw(&mut h,vec![button(gpu,false)]);
-    let preview_y=|h:&H,metric|label(h,metric,true).unwrap().y;
-    assert!(preview_y(&h,Metric::Gpu)<preview_y(&h,Metric::Cpu));
+    let positions=draw(&mut h,vec![]);
+    let ram=center(&positions,Metric::Ram);
+    draw(&mut h,vec![egui::Event::PointerMoved(ram),button(ram,true)]);
+    draw(&mut h,vec![button(ram,false)]);
+    assert!(preview_x(&h,Metric::Ram)<preview_x(&h,Metric::Cpu));
     let reset=h.shapes.iter().find_map(|s|match &s.shape {
         egui::Shape::Text(t) if t.galley.text()=="恢复默认顺序"=>Some(t.visual_bounding_rect().center()),
         _=>None,
@@ -13539,54 +13209,43 @@ fn performance_custom_chips_reorder_and_preview_during_drag() {
     draw(&mut h,vec![egui::Event::PointerMoved(reset),button(reset,true)]);
     draw(&mut h,vec![button(reset,false)]);
     assert!(h.app.settings.performance_metric_order.is_empty());
-    assert!(preview_y(&h,Metric::Cpu)<preview_y(&h,Metric::Gpu),"恢复后同一帧刷新预览顺序");
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Ram),"恢复后同一帧刷新预览顺序");
     let positions=draw(&mut h,vec![]);
-    assert_eq!((center(&positions,Metric::Cpu),center(&positions,Metric::Gpu)),(to,from));
+    assert_eq!((center(&positions,Metric::Cpu),center(&positions,Metric::Ram)),(to,from));
     h.app.settings.save();
     let loaded=crate::model::Settings::load();
     assert!(loaded.performance_metric_order.is_empty());
-    assert_eq!(loaded.performance_metrics,mask | Metric::CpuTemp.bit());
-    assert!(loaded.performance_temperature);
+    assert_eq!(loaded.performance_metrics,mask);
 }
 
 #[test]
-fn performance_temperature_switch_hides_both_sensors_from_details_and_docks() {
+fn performance_mac_docks_have_two_rings_without_gpu_placeholders() {
     use crate::performance::{BarStyle, Metric, View};
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
-    h.app.settings.performance_bar=BarStyle::Custom;
-    h.app.settings.performance_metrics=Metric::TEMPERATURE_MASK;
-    h.app.performance.latest.cpu_temp=Some(79.);
-    h.app.performance.latest.gpu_temp=Some(63.);
-
-    for enabled in [false,true] {
-        h.app.settings.performance_temperature=enabled;
-        assert_eq!(h.app.performance_on_bar(),enabled);
-        assert_eq!(h.app.side_items().iter().any(|item|matches!(item,crate::side_dock::SideItem::Performance(_))),enabled);
-        for view in [View::Overview,View::Cpu,View::Gpu] {
-            h.app.performance.view=Some(view);
-            h.t+=1.;
-            let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(480.,420.))),time:Some(h.t),..Default::default()},|ctx|{
-                ctx.animate_bool_with_time(egui::Id::new("performance-depth"),view!=View::Overview,0.);
-                egui::CentralPanel::default().show(ctx,|ui|{
-                    let card=crate::paint::Card::new(ui,Pos2::ZERO,ui.max_rect()).ghost();
-                    h.app.page_performance(&card);
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    assert_eq!(View::DETAILS, [View::Cpu, View::Memory, View::Disk, View::Network]);
+    assert_eq!(Metric::ALL.len(), 6);
+    for (style, width, height) in [(BarStyle::Gauges,97.,60.), (BarStyle::Dashboard,259.,128.)] {
+        h.app.settings.performance_bar = style;
+        assert_eq!(style.width(0, &[]), width);
+        assert_eq!(style.side_height(0, &[]), height);
+        for side in [false,true] {
+            let raw = egui::RawInput {screen_rect: Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(340.,200.))), ..Default::default()};
+            let out = h.ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx,|ui| {
+                    let card=crate::paint::Card::new(ui, Pos2::ZERO, ui.clip_rect());
+                    if side { h.app.side_performance(&card, 30., 90.,height); }
+                    else { h.app.paint_performance_bar(&card,170.); }
                 });
             });
-            let has=|text:&str|out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text));
-            assert_eq!(has("温度"),enabled && view!=View::Overview);
-            assert_eq!(has("79 °C"),enabled && view!=View::Gpu);
-            assert_eq!(has("63 °C"),enabled && view!=View::Cpu);
+            let rings:Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if matches!(t.galley.text(), "C"|"M"|"G") => Some(t.galley.text()),
+                _=>None,
+            }).collect();
+            assert_eq!(rings, ["C","M"]);
         }
     }
 }
-#[path="bluetooth_ui_tests.rs"]
-mod bluetooth_ui_tests;
-
-#[cfg(all(windows, feature = "sdk-js"))]
-#[path = "quota_plugin_ui_tests.rs"]
-mod quota_plugin_ui_tests;
 
 #[path="module_settings_tests.rs"]
 mod module_settings_tests;
@@ -13613,219 +13272,6 @@ fn local_plugin_island_card_shares_todo_page_and_obeys_module_switch(){
     h.app.set_page_visible(crate::app::TODO_PAGE,true);
     let until=std::time::Instant::now()+std::time::Duration::from_secs(3);
     while !h.app.plugins.has_card(){assert!(std::time::Instant::now()<until);h.frame(vec![]);std::thread::yield_now();}
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore="导出六种性能常驻样式在左侧停靠时的画面，拼成一张对照图"]
-fn performance_side_gallery() {
-    use crate::{model::Dock,performance::BarStyle};
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let dir=std::path::PathBuf::from(std::env::var_os("DAOZAI_PERFORMANCE_PREVIEW_DIR").unwrap());
-    std::fs::create_dir_all(&dir).unwrap();
-    let (w,hgt)=(crate::side_dock::SIDE_W,crate::side_dock::SIDE_H);
-    let mut shots=Vec::new();
-    for style in BarStyle::ALL {
-        let mut h=H::new();h.app.settings.dock=Dock::Left;h.app.settings.pet=false;
-        h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
-        h.app.settings.performance_bar=style;
-        h.app.settings.performance_metrics=0b1_1000_0101;
-        let start=std::time::Instant::now();
-        while start.elapsed().as_secs()<4 {h.app.performance.tick(true,true,false,true,&h.ctx);std::thread::sleep(std::time::Duration::from_millis(50));}
-        let mut raster=feature_raster_sized(w,hgt);
-        for frame in 0..60 {
-            h.t+=1.0/60.0;
-            let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-11-11".into(),date:"11月11日 周三".into(),cursor:Some(Pos2::new(400.0,590.0)),bt_ready:true,..Default::default()};
-            let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(w,hgt))),time:Some(h.t),focused:true,
-                viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(2.0),..Default::default()})).collect(),..Default::default()};
-            let output=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx,|ui|{
-                h.app.frame(ui,Rect::from_min_size(ui.max_rect().min,Vec2::new(w,hgt)),&env);
-            });});
-            raster.update_textures(&output.textures_delta);
-            if frame==59 {
-                raster.buf.fill([0.20,0.24,0.32,1.0]);raster.draw(&h.ctx.tessellate(output.shapes,output.pixels_per_point),output.pixels_per_point);
-                let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
-                let image=image::RgbaImage::from_raw((w*2.0)as u32,(hgt*2.0)as u32,rgba).unwrap();
-                let rect=h.app.island_rect(Rect::from_min_size(Pos2::ZERO,Vec2::new(w,hgt)),h.app.w.pos,h.app.h.pos);
-                shots.push(image::imageops::crop_imm(&image,0,((rect.top()-12.0).max(0.0)*2.0)as u32,120,((rect.height()+24.0)*2.0)as u32).to_image());
-            }
-            raster.free_textures(&output.textures_delta);
-        }
-    }
-    let tall=shots.iter().map(|s|s.height()).max().unwrap();
-    let mut sheet=image::RgbaImage::from_pixel(130*shots.len() as u32,tall,image::Rgba([51,61,82,255]));
-    for (i,shot) in shots.iter().enumerate() {image::imageops::replace(&mut sheet,shot,130*i as i64,0);}
-    sheet.save(dir.join("side-styles.png")).unwrap();
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore="导出综合监测常驻下展开、收起的逐帧画面"]
-fn performance_morph_film() {
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let dir=std::path::PathBuf::from(std::env::var_os("DAOZAI_PERFORMANCE_PREVIEW_DIR").unwrap());
-    std::fs::create_dir_all(&dir).unwrap();
-    // DAOZAI_FILM_DATA 指向一份设置目录时按那份设置的常驻宽度拍。
-    let seed=std::env::var_os("DAOZAI_FILM_DATA").map(std::path::PathBuf::from);
-    let mut h=H::with_data(seed.as_deref());
-    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
-    h.app.settings.performance_bar=match std::env::var("DAOZAI_FILM_BAR").as_deref() {
-        Ok("pulse")=>crate::performance::BarStyle::Pulse,
-        Ok("custom")=>{h.app.settings.performance_metrics=crate::performance::Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());crate::performance::BarStyle::Custom},
-        _=>crate::performance::BarStyle::Dashboard,
-    };
-    h.app.page=crate::app::PERFORMANCE_PAGE;
-    for _ in 0..30 {h.frame(vec![]);}
-    println!("resident width {} / panel {}",h.app.resident.target.width,PW);
-    let mut raster=feature_raster();
-    let ppp=2.0;let (w,hgt)=(crate::app::CANVAS_W,WIN_H);
-    let today=chrono::Local::now().date_naive().to_string();
-    let mut film:Vec<image::RgbaImage>=Vec::new();
-    let away=Pos2::new(5.0,WIN_H-5.0);let inside=Pos2::new(WIN_W/2.0,15.0);
-    for f in 0..300 {
-        let cursor=if f<30 {away} else if f<140 {inside} else {away};
-        h.t+=1.0/60.0;
-        let env=Env{t:h.t,clock:"09:41:00".into(),today:today.clone(),date:"11月4日 周三".into(),cursor:Some(cursor),bt_ready:true,..Default::default()};
-        let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(w,hgt))),time:Some(h.t),focused:true,
-            events:vec![egui::Event::PointerMoved(cursor)],
-            viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(ppp),..Default::default()})).collect(),..Default::default()};
-        let app=&mut h.app;
-        let output=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx,|ui|{let win=Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H));app.frame(ui,win,&env);});});
-        raster.update_textures(&output.textures_delta);
-        let primitives=h.ctx.tessellate(output.shapes,output.pixels_per_point);
-        if ((30..80).contains(&f)||(140..170).contains(&f))&&f%2==0 {
-            raster.buf.fill([0.20,0.24,0.32,1.0]);
-            raster.draw(&primitives,output.pixels_per_point);
-            let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
-            let image=image::RgbaImage::from_raw((w*ppp) as u32,(hgt*ppp) as u32,rgba).unwrap();
-            film.push(image::imageops::crop_imm(&image,(WIN_W*ppp/2.0) as u32-600,0,1200,560).to_image());
-        }
-        raster.free_textures(&output.textures_delta);
-    }
-    for (n,chunk) in film.chunks(4).enumerate() {
-        let mut sheet=image::RgbaImage::new(1200,560*chunk.len() as u32);
-        for (i,frame) in chunk.iter().enumerate(){image::imageops::replace(&mut sheet,frame,0,560*i as i64);}
-        sheet.save(dir.join(format!("morph-{n}.png"))).unwrap();
-    }
-}
-
-#[cfg(all(windows, feature = "sdk-js"))]
-#[path = "plugin_status_ui_tests.rs"]
-mod plugin_status_ui_tests;
-
-
-#[test]
-fn resident_power_is_optional_sorted_and_persisted() {
-    use crate::performance::{BarStyle, GpuPowerKind, Metric};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = H::new();
-    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE, true);
-    h.app.settings.show_performance = true;
-    h.app.settings.performance_bar = BarStyle::Custom;
-    let mask = Metric::CpuPower.bit() | Metric::GpuPower.bit();
-    h.app.settings.performance_metrics = mask;
-    h.app.settings.performance_metric_order = vec![Metric::GpuPower, Metric::CpuPower];
-    assert!(h.app.performance_on_bar());
-    assert_eq!(h.app.live_performance_metrics(), Metric::CpuPower.bit());
-    h.app.performance.latest.cpu_watts = Some(13.2);
-    h.app.performance.latest.gpu_watts = Some(54.3);
-    h.app.performance.latest.gpu_power_kind = Some(GpuPowerKind::Board);
-    assert!(h.app.performance_on_bar());
-    let raw = egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,80.))),..Default::default()};
-    let out = h.ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let origin = egui::pos2(30., 20.);
-            let clip = Rect::from_min_size(origin, egui::vec2(380., 30.));
-            h.app.paint_performance_bar(&crate::paint::Card::new(ui, origin, clip), 190.);
-        });
-    });
-    let x = |value: &str| out.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Text(t) if t.galley.text() == value => Some(t.pos.x),
-        _ => None,
-    }).expect(value);
-    assert!(x("54.3 W") < x("13.2 W"));
-    h.app.performance.latest.gpu_watts = None;
-    h.app.performance.latest.cpu_watts = None;
-    assert_eq!(h.app.live_performance_metrics(), Metric::CpuPower.bit());
-    assert!(h.app.performance_on_bar());
-    h.app.settings.save();
-    let loaded = crate::model::Settings::load();
-    assert_eq!(loaded.performance_metrics, mask);
-    assert_eq!(loaded.performance_metric_order, vec![Metric::GpuPower, Metric::CpuPower]);
-}
-
-#[cfg(all(windows, feature = "sdk-js"))]
-#[test]
-fn christmas_settings_and_expanded_panel_share_controls() {
-    use crate::christmas_desktop::{RendererStatus, SnowAction, SnowOptions, PLUGIN_ID};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = H::new();
-    let preview = std::env::var_os("DAOZAI_FEATURE_PREVIEW_DIR").map(std::path::PathBuf::from);
-    let screenshot = |h: &H, name: &str, bounds: Rect| {
-        let Some(dir) = &preview else { return; };
-        let width = bounds.right().ceil() as u32;
-        let height = bounds.bottom().ceil() as u32;
-        let mut raster = crate::preview_raster::Raster::new(width as usize, height as usize);
-        raster.buf.fill([0.09, 0.13, 0.19, 1.0]);
-        let font = h.ctx.fonts(|fonts| fonts.image());
-        raster.update_textures(&egui::TexturesDelta {
-            set: vec![(egui::TextureId::default(), egui::epaint::ImageDelta::full(font, egui::TextureOptions::LINEAR))],
-            free: vec![],
-        });
-        raster.draw(&h.ctx.tessellate(h.shapes.clone(), 1.0), 1.0);
-        let mut pixels = Vec::new();
-        raster.to_rgba8(&mut pixels);
-        let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
-        let x = bounds.left().max(0.0) as u32;
-        let y = bounds.top().max(0.0) as u32;
-        std::fs::create_dir_all(dir).unwrap();
-        image::imageops::crop_imm(&image, x, y, width - x, height - y)
-            .to_image().save(dir.join(format!("{name}.png"))).unwrap();
-    };
-    let root = crate::model::config_dir().join("christmas-fixture");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
-    std::fs::write(root.join("main.js"), "function refresh() { return {status:{state:'idle',label:'旧版托盘提示'}}; }").unwrap();
-    let manifest = root.join("plugin.json");
-    std::fs::write(&manifest, serde_json::json!({
-        "id": PLUGIN_ID, "name": "圣诞桌面", "author": "测试", "version": "1.2.1",
-        "api": 2, "runtime": "js", "entry": "main.js", "cover": "cover.png",
-        "owner": "status", "permissions": {}, "dataVersion": 1,
-        "capabilities": ["status.page", "settings", "appearance.christmas"],
-        "settings": [
-            {"key":"desktop-snow", "label":"桌面落雪", "type":"switch", "default":"true"},
-            {"key":"island-snow", "label":"岛仔积雪", "type":"switch", "default":"false"}
-        ]
-    }).to_string()).unwrap();
-    h.app.plugins.install(&manifest).unwrap();
-    h.app.plugins.enable(PLUGIN_ID, true).unwrap();
-    h.app.christmas_renderer_state(RendererStatus { ready: true, plow: false, playing: false }, false);
-    h.frame(vec![]);
-    h.app.show_page(crate::app::PAGE_NAMES.len());
-    for _ in 0..60 { h.frame(vec![]); }
-    h.click_text("互动");
-    screenshot(&h, "expanded-play", h.hit.expand(18.0));
-    h.click_text("开铲雪车");
-    assert!(matches!(h.app.christmas_frame_request().2.as_slice(), [SnowAction::StartPlow]));
-    h.click_text("装饰");
-    screenshot(&h, "expanded-decor", h.hit.expand(18.0));
-    h.click_text("圣诞灯串");
-    h.click_text("天气");
-    h.click_text("暴风雪");
-    h.click_text("岛仔积雪");
-    screenshot(&h, "expanded-weather", h.hit.expand(18.0));
-    assert_eq!(h.app.plugins.christmas_effects(), (true, true));
-    let options = SnowOptions::load();
-    assert_eq!(options.intensity, 3);
-    assert!(!options.lights);
-
-    h.app.open_plugin_settings(PLUGIN_ID);
-    h.ctx.set_embed_viewports(false);
-    for _ in 0..3 { draw_page_management(&mut h, vec![]); }
-    screenshot(&h, "settings", Rect::from_min_size(Pos2::ZERO, Vec2::new(690.0, 1180.0)));
-    for label in ["岛仔积雪已开启", "暴风雪", "拖动圣诞树", "开铲雪车", "开源许可"] {
-        assert!(page_management_text_rects(&h, label).next().is_some(), "缺少设置入口：{label}");
-    }
 }
 
 #[test]

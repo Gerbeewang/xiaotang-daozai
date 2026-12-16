@@ -1,7 +1,5 @@
 //! 岛内日程的月历和按日期排列的列表。
 use crate::{app::{App, Cmd, Env, CALENDAR_PAGE}, calendar, mail, paint::{self,Card,H}, theme::{self,W}};
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self,Color32};
 use std::collections::{BTreeMap, HashMap};
@@ -392,7 +390,7 @@ impl App {
         }
         let (add,b)=paint::material_capsule(header,101.0,9.0,46.0,18.0,"calendar-add-local",theme::BTN,theme::BTN_HOVER,
             self.glassy().then_some((self.glass_controls_ready(),0.16,0.42)),
-            #[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalAdd);
+            );
         b.centered_text(124.0,18.0,crate::tr!("＋ 新增", "+ Add"),9.0,W::Regular,theme::WHITE,H::Center);
         if add.clicked(){self.open_calendar_editor(None);return;}
 
@@ -419,7 +417,11 @@ impl App {
             return;
         }
 
-        c.seg((155.0,36.0),(155.0,208.0),0.6,Color32::from_gray(38));
+        // 两位数日期留出间距，首列热区避开翻页箭头，分隔线跟随末列右边缘。
+        let grid_left=34.5;
+        let column_width=18.0;
+        let divider=grid_left+7.0*column_width+0.5;
+        c.seg((divider,36.0),(divider,208.0),0.6,Color32::from_gray(38));
         let day=self.calendar.view.day;
         let weekday=if crate::locale::is_english() { short_weekday(day) } else {
             ["星期一","星期二","星期三","星期四","星期五","星期六","星期日"][day.weekday().num_days_from_monday() as usize]
@@ -443,8 +445,7 @@ impl App {
                 if let Some(date)=date{self.select_calendar_day(date);}
             }
         }
-        let column_width=17.0;
-        let column_x=|i:usize|43.0+i as f32*column_width;
+        let column_x=|i:usize|grid_left+(i as f32+0.5)*column_width;
         let week_labels=if crate::locale::is_english() {["M","T","W","T","F","S","S"]} else {["一","二","三","四","五","六","日"]};
         for (i,label) in week_labels.iter().enumerate(){c.centered_text(column_x(i),weekday_y,label,9.0,W::Regular,muted,H::Center);}
         let grid=calendar::month_grid(self.calendar.view.month);
@@ -504,7 +505,7 @@ impl App {
                 b.centered_text(249.0,103.0,crate::tr!("＋ 添加日程", "+ Add event"),9.0,W::Regular,theme::WHITE,H::Center);
                 if button.clicked(){add_local=true;}
                 if self.calendar_configs().is_empty(){
-                    c.centered_text(326.0,103.0,crate::tr!("连接日历", "Connect"),9.0,W::Regular,muted,H::Center);
+                    c.centered_text(326.0,103.0,crate::tr!("导入日程", "Import .ics"),9.0,W::Regular,muted,H::Center);
                     if c.hit(290.0,93.0,72.0,20.0,"calendar-connect").clicked(){connect=true;}
                 }
                 if !upcoming.is_empty(){
@@ -585,8 +586,7 @@ impl App {
         if let Some(uid)=edit_local{self.open_calendar_editor(Some(&uid));}
         if add_local{self.open_calendar_editor(None);}
         if let Some(event)=ignored{self.toggle_mail_event(&event);}
-        // 从日程窗口「连接日历」进来：直接打开设置页的添加日历弹窗。
-        if connect {self.settings_tab=8;self.calendar.form.show_add_dialog();self.open_settings();}
+        if connect {self.settings_tab=8;self.open_settings();}
     }
 
     fn draw_calendar_agenda(&mut self,c:&Card,today:NaiveDate,now:i64,accent:Color32,muted:Color32) {

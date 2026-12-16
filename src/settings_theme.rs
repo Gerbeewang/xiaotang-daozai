@@ -14,15 +14,6 @@ pub fn system_dark(ctx:&egui::Context)->bool {
     if let Some((at,dark))=ctx.data(|d|d.get_temp::<(std::time::Instant,bool)>(id)) {
         if at.elapsed()<std::time::Duration::from_secs(1){return dark;}
     }
-    #[cfg(windows)]
-    let dark={
-        use windows::{core::w,Win32::System::Registry::*};
-        let mut value=1u32;let mut size=4u32;
-        unsafe { let _=RegGetValueW(HKEY_CURRENT_USER,w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),RRF_RT_REG_DWORD,None,Some((&mut value as *mut u32).cast()),Some(&mut size)); }
-        value==0
-    };
-    #[cfg(not(windows))]
     let dark=ctx.input(|i|i.raw.system_theme)==Some(egui::Theme::Dark);
     ctx.data_mut(|d|d.insert_temp(id,(std::time::Instant::now(),dark)));
     dark

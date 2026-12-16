@@ -3,17 +3,13 @@ use super::{Account, Config, Provider, Snapshot, Window};
 use serde_json::{json, Value};
 use std::{fs, io::Read, path::PathBuf, sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}}};
 
-#[cfg(windows)]
-#[path = "doubao_login.rs"]
-mod login;
-
 pub enum LoginSource { Browser, Local, Cookie(String) }
 
 const ENDPOINT: &str = "https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/";
 const LOGIN_ERROR: &str = "豆包登录已失效，请重新连接浏览器账号";
 const PARSE_ERROR: &str = "豆包额度接口已变化，暂时无法读取";
 const MAX_BODY: u64 = 1024 * 1024;
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
 
 fn integer(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
@@ -235,12 +231,7 @@ impl Connect {
             let result = (|| {
                 let header = match source {
                     LoginSource::Cookie(header) => cookie(&header)?,
-                    #[cfg(windows)]
-                    LoginSource::Browser => login::browser(&worker_cancel)?,
-                    #[cfg(windows)]
-                    LoginSource::Local => login::local()?,
-                    #[cfg(not(windows))]
-                    _ => return Err("豆包官网登录暂仅支持 Windows，也可使用 Cookie 连接".into()),
+                    _ => return Err("当前版本暂不支持豆包网页登录".into()),
                 };
                 if let Some(expected) = &expected {
                     if !same_login(&load_slot(expected)?, &header) { return Err("无法确认原豆包账号，请复制完整 Cookie，或切回原账号后重试".into()); }

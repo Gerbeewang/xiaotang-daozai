@@ -43,11 +43,6 @@ pub(crate) struct KeyCombination {
 pub(crate) const DEFAULT_ISLAND_HOTKEY: &str = "Ctrl+Shift+F11";
 
 impl KeyCombination {
-    #[cfg(windows)]
-    pub(crate) fn parse_island(value: &str) -> Option<Self> {
-        // F12 由 Windows 调试器保留，不能注册为全局快捷键。
-        Self::parse(value).filter(|shortcut| shortcut.key != 0x7b)
-    }
 
     pub(crate) const ALT: u8 = 1;
     pub(crate) const CTRL: u8 = 2;
@@ -95,9 +90,6 @@ impl MousePassthroughKey {
         ("F9", Self(0x78)), ("F10", Self(0x79)), ("F11", Self(0x7a)), ("F12", Self(0x7b)),
     ];
 
-    #[cfg(windows)]
-    pub(crate) fn virtual_key(self) -> u16 { self.0 }
-
     pub(crate) fn name(self) -> &'static str {
         Self::CHOICES.iter().find(|(_, key)| *key == self).map_or("Alt", |(name, _)| *name)
     }
@@ -116,6 +108,12 @@ pub fn config_dir() -> PathBuf {
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
+    // macOS 沿用系统的应用数据目录；Windows 留在 %APPDATA%。
+    #[cfg(target_os = "macos")]
+    {
+        return env_dir("HOME").join("Library/Application Support").join("Daozai");
+    }
+    #[cfg(not(target_os = "macos"))]
     env_dir("APPDATA").join("Daozai")
 }
 
@@ -180,16 +178,6 @@ pub(crate) fn atomic_write(path:&Path,body:&[u8])->std::io::Result<()> {
 
 pub(crate) fn replace_file(tmp:&Path,path:&Path)->std::io::Result<()> {
     let result=fs::rename(tmp,path);
-    #[cfg(windows)]
-    if result.as_ref().is_err_and(|e|e.kind()==std::io::ErrorKind::CrossesDevices) {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW,MOVEFILE_COPY_ALLOWED,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH};
-        // Windows 目录映射可能将同目录替换报告为跨卷，交给系统复制并替换。
-        let source:Vec<u16>=tmp.as_os_str().encode_wide().chain(Some(0)).collect();
-        let target:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
-        return unsafe{MoveFileExW(PCWSTR(source.as_ptr()),PCWSTR(target.as_ptr()),MOVEFILE_REPLACE_EXISTING|MOVEFILE_COPY_ALLOWED|MOVEFILE_WRITE_THROUGH)}.map_err(std::io::Error::other);
-    }
     result
 }
 
@@ -386,8 +374,6 @@ pub struct Settings {
     pub island_hotkey: String,
     pub browser_minimal: bool,
     pub expand_speed: ExpandSpeed,
-    #[cfg(windows)]
-    pub mcp: crate::mcp::Permissions,
     pub avoid_browsers: bool,
     pub avoid_apps: Vec<(String,String)>,
     pub visible_pages: [bool; 12],
@@ -405,7 +391,6 @@ pub struct Settings {
     pub show_performance: bool,
     pub performance_bar: crate::performance::BarStyle,
     pub performance_metrics: u16,
-    pub performance_temperature: bool,
     pub(crate) performance_metric_order: Vec<crate::performance::Metric>,
     pub performance_view: crate::performance::View,
     pub clock_12h: bool,
@@ -497,7 +482,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, #[cfg(windows)] mcp: Default::default(), avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false; 12], page_order: [0,1,2,3,4,5,6,7,8,11,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, time_island_shortcut: Some(crate::app::FOCUS_PAGE), hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, show_tray_shortcut: false, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false; 12], page_order: [0,1,2,3,4,5,6,7,8,11,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, time_island_shortcut: Some(crate::app::FOCUS_PAGE), hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: crate::performance::Metric::DEFAULT_MASK, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, show_tray_shortcut: false, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -505,11 +490,7 @@ impl Settings {
     pub fn avoids_top_bar(&self) -> bool { self.avoid_top_bar && !self.top_bar_on_top }
 
     pub(crate) fn performance_visible_metrics(&self) -> u16 {
-        if self.performance_temperature {
-            self.performance_metrics
-        } else {
-            self.performance_metrics & !crate::performance::Metric::TEMPERATURE_MASK
-        }
+        self.performance_metrics & crate::performance::Metric::supported_mask()
     }
 
     /// 主窗口（灵动岛）的界面缩放倍率。
@@ -549,7 +530,6 @@ impl Settings {
         let mut s = Self::default();
         let mut legacy_page_order = true;
         let mut resident_custom_seen=false;
-        let mut performance_temperature = None;
         let mut tasks_auto_sync = None;
         for (k, v) in read_kv(&config_dir().join("settings.txt")) {
             match k.as_str() {
@@ -575,12 +555,6 @@ impl Settings {
                 "island_hotkey" => s.island_hotkey = v,
                 "browser_minimal" => s.browser_minimal = v == "1",
                 "expand_speed" => s.expand_speed = ExpandSpeed::from_key(&v),
-                #[cfg(windows)]
-                "mcp_todo_write" => s.mcp.todo_write = v == "1",
-                #[cfg(windows)]
-                "mcp_calendar_read" => s.mcp.calendar_read = v == "1",
-                #[cfg(windows)]
-                "mcp_focus_control" => s.mcp.focus_control = v == "1",
                 "avoid_browsers" => s.avoid_browsers = v != "0",
                 "avoid_apps" => s.avoid_apps = crate::avoidance::merge_saved_apps(serde_json::from_str(&v).unwrap_or_default()),
                 "resident_order" => s.resident_order = crate::bar_layout::ResidentItem::parse_order(&v),
@@ -620,8 +594,13 @@ impl Settings {
                 "show_weather" => s.show_weather = v != "0",
                 "show_performance" => s.show_performance = v != "0",
                 "performance_bar" => s.performance_bar = crate::performance::BarStyle::parse(&v),
-                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x0fff,
-                "performance_temperature" => performance_temperature = Some(v == "1"),
+                "performance_metrics" => {
+                    use crate::performance::Metric;
+                    let stored = v.parse::<u16>().unwrap_or(s.performance_metrics);
+                    let shown = stored & Metric::supported_mask();
+                    // 旧版只勾选了不可用的传感器时恢复默认值，主动清空则保持空白。
+                    s.performance_metrics = if shown == 0 && stored != 0 { Metric::DEFAULT_MASK } else { shown };
+                }
                 "performance_metric_order" => {
                     use crate::performance::Metric;
                     let mut seen = 0;
@@ -725,8 +704,6 @@ impl Settings {
         }
         // 早期测试版的待办跟随日程刷新，升级后保留原有选择。
         s.calendar_tasks_auto_sync = tasks_auto_sync.unwrap_or(!s.calendar_read_tasks || s.calendar_auto_sync);
-        s.performance_temperature = performance_temperature
-            .unwrap_or(s.performance_metrics & crate::performance::Metric::TEMPERATURE_MASK != 0);
         if !s.visible_pages.contains(&true) { s.visible_pages[0]=true; }
         for (hidden,enabled) in s.hidden_settings_pages.iter_mut().zip(s.visible_pages) {
             *hidden &= !enabled;
@@ -759,12 +736,6 @@ impl Settings {
                 ("mouse_passthrough_key".into(), self.mouse_passthrough_key.name().into()),
                 ("browser_minimal".into(), (self.browser_minimal as u8).to_string()),
                 ("expand_speed".into(), self.expand_speed.key().into()),
-                #[cfg(windows)]
-                ("mcp_todo_write".into(), (self.mcp.todo_write as u8).to_string()),
-                #[cfg(windows)]
-                ("mcp_calendar_read".into(), (self.mcp.calendar_read as u8).to_string()),
-                #[cfg(windows)]
-                ("mcp_focus_control".into(), (self.mcp.focus_control as u8).to_string()),
                 ("avoid_browsers".into(), (self.avoid_browsers as u8).to_string()),
                 ("avoid_apps".into(), serde_json::to_string(&self.avoid_apps).unwrap_or_default()),
                 ("visible_pages".into(), self.visible_pages.iter().map(|enabled|if *enabled {'1'}else{'0'}).collect()),
@@ -782,7 +753,6 @@ impl Settings {
                 ("show_performance".into(),u8::from(self.show_performance).to_string()),
                 ("performance_bar".into(),self.performance_bar.key().into()),
                 ("performance_metrics".into(),self.performance_metrics.to_string()),
-                ("performance_temperature".into(),u8::from(self.performance_temperature).to_string()),
                 ("performance_metric_order".into(),self.performance_metric_order.iter().map(|m| m.bit().to_string()).collect::<Vec<_>>().join(",")),
                 ("performance_view".into(),self.performance_view.key().into()),
                 ("resident_order".into(),self.resident_order.iter().map(crate::bar_layout::ResidentItem::key).collect::<Vec<_>>().join(",")),
@@ -1402,39 +1372,33 @@ mod tests {
     }
 
     #[test]
-    fn performance_temperature_preserves_legacy_selection_and_saves_disabled_state() {
-        use crate::performance::Metric;
+    fn legacy_hardware_settings_only_restore_available_mac_metrics() {
+        use crate::performance::{Metric, View};
         let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let dir = std::env::temp_dir().join(format!("daozai-temperature-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("daozai-mac-metrics-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.txt");
         let previous = std::env::var_os("DAOZAI_DATA_DIR");
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
-
-        fs::write(&path, "performance_metrics=7\n").unwrap();
-        let disabled_by_default = Settings::load();
-        let selected = Metric::Cpu.bit() | Metric::TEMPERATURE_MASK;
-        fs::write(&path, format!("performance_metrics={selected}\n")).unwrap();
-        let legacy = Settings::load();
-        let mut settings = legacy.clone();
-        settings.performance_temperature = false;
-        settings.save();
-        let disabled = Settings::load();
-
+        fs::write(&path, "performance_view=gpu\nperformance_metrics=4095\nperformance_metric_order=2,4,1,16,64,4,256\nperformance_temperature=1\n").unwrap();
+        let migrated = Settings::load();
+        migrated.save();
+        let saved = Settings::load();
+        fs::write(&path, "performance_metrics=2\n").unwrap();
+        let unsupported = Settings::load();
+        fs::write(&path, "performance_metrics=0\n").unwrap();
+        let empty = Settings::load();
         match previous {
             Some(previous) => std::env::set_var("DAOZAI_DATA_DIR", previous),
             None => std::env::remove_var("DAOZAI_DATA_DIR"),
         }
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
-
-        assert!(!Settings::default().performance_temperature);
-        assert!(!disabled_by_default.performance_temperature);
-        assert!(legacy.performance_temperature);
-        assert_eq!(legacy.performance_visible_metrics(), selected);
-        assert!(!disabled.performance_temperature);
-        assert_eq!(disabled.performance_metrics, selected);
-        assert_eq!(disabled.performance_visible_metrics(), Metric::Cpu.bit());
+        assert_eq!(saved.performance_view, View::Overview);
+        assert_eq!(saved.performance_metrics, 1 | 4 | 32 | 64 | 128 | 256);
+        assert_eq!(saved.performance_metric_order, [Metric::Ram, Metric::Cpu, Metric::Upload, Metric::Write]);
+        assert_eq!(unsupported.performance_metrics, Metric::DEFAULT_MASK);
+        assert_eq!(empty.performance_metrics, 0);
     }
 
     #[test]

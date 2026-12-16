@@ -11,9 +11,6 @@ use crate::glass;
 use crate::lyrics;
 use crate::mail;
 use crate::model;
-#[cfg(all(windows, feature = "sdk-js"))]
-#[path = "christmas_ui.rs"]
-mod christmas_ui;
 use crate::paint::{self, Card, H};
 use crate::resident_date::ResidentDay;
 use crate::shape;
@@ -147,7 +144,7 @@ pub struct Env {
     pub network: Option<bool>,
     /// 光标位置（与 `frame` 传入的 `win` 同一坐标系）；不在窗口附近时为 None。
     pub cursor: Option<Pos2>,
-    /// Windows 虚拟桌面中的鼠标物理坐标，跨屏时独立于岛体窗口。
+    /// 虚拟桌面中的鼠标物理坐标，跨屏时独立于岛体窗口。
     pub desktop_cursor: Option<(i32,i32)>,
     pub cancel_position_drag: bool,
     /// 窗口移开后也能在原生桌面上识别松手。
@@ -169,7 +166,7 @@ pub struct Env {
     pub bt: Vec<crate::bt::Device>,
     /// 蓝牙服务是否已经完成首次扫描。
     pub bt_ready: bool,
-    /// Windows 当前识别到的 2.4G USB 接收器。
+    /// 当前识别到的 2.4G USB 接收器。
     pub receivers: Vec<crate::bt::Device>,
     /// 岛所在屏幕（与 `win` 同一坐标系，逻辑点）；用于让通知详情留在屏幕内。
     pub screen: Option<Rect>,
@@ -179,10 +176,6 @@ pub struct Env {
     pub glass_blur: bool,
     /// 不支持逐像素透明的兼容后端需要按内容轮廓裁剪窗口。
     pub opaque_surface: bool,
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub material_active: bool,
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub material_appearance: crate::material::Appearance,
 }
 
 impl Default for Env {
@@ -196,10 +189,6 @@ impl Default for Env {
             recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
             volume: None, bt: Vec::new(), bt_ready: false, receivers: Vec::new(),
             screen: None, backdrop: None, glass_blur: false, opaque_surface: false,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_active: false,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_appearance: Default::default(),
         }
     }
 }
@@ -231,8 +220,6 @@ pub enum Cmd {
     Media(Transport),
     Open(PathBuf),
     ViewMessenger(Unread),
-    #[cfg(windows)]
-    OpenPluginNotice { source: String, id: String, session: String },
     OpenUrl(String),
     /// 需要键盘输入：外壳应让窗口可激活并取得焦点。
     Focus,
@@ -243,8 +230,6 @@ pub enum Cmd {
     RequestQqNotifications,
     DisconnectNotifications,
     SetAutostart(bool),
-    #[cfg(windows)]
-    SetIslandHotkey { enabled: bool, key: String },
     AddFiles,
     DragFile(PathBuf),
     DragText(String),
@@ -493,8 +478,6 @@ pub struct FrameOut {
     pub glass: Option<Vec<GlassShape>>,
     /// 是否在 glass 轮廓下方显示系统模糊；兼容渲染只借轮廓裁剪时为 false。
     pub blur: bool,
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub(crate) material_layer: Option<crate::material::Layer>,
     /// 常驻条实际占用的窗口轮廓，透明留白交给下层窗口。
     pub resident_clip: Option<Vec<GlassShape>>,
     /// 鼠标命中区（相对 `win` 左上角），区域外点击穿透到下层窗口。
@@ -899,12 +882,8 @@ impl PinnedFrame {
 }
 
 pub struct App {
-    #[cfg(windows)]
-    pub(crate) wireless_enhancement: crate::bt::halo_component::Component,
     #[cfg(feature="sdk-js")]
     pub(crate) plugins: crate::sdk_spike::local::LocalPlugins,
-    #[cfg(all(windows, feature = "sdk-js"))]
-    christmas: christmas_ui::ChristmasUi,
     #[cfg(feature="sdk-js")]
     plugin_form_focused: bool,
     #[cfg(feature="sdk-js")]
@@ -929,12 +908,6 @@ pub struct App {
     pub capture_exclusion_request: Option<bool>,
     /// 截图和录屏隐藏未能生效时，在设置中显示原因。
     pub capture_exclusion_error: Option<String>,
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub material_capture_forced: bool,
-    #[cfg(all(windows, feature = "sdk-material"))]
-    pub material_active_id: Option<String>,
-    #[cfg(all(windows, feature = "sdk-material"))]
-    material_appearance: crate::material::Appearance,
     /// 本次运行实际使用兼容渲染（Direct3D 12）；设置里的开关与它不同时提示重启。
     pub render_compat_running: bool,
     pub(crate) todos: model::TodoList,
@@ -995,12 +968,6 @@ pub struct App {
     wheel_page_at: f64,
 
     // 拖入
-    #[cfg(all(windows, feature="sdk-js"))]
-    plugin_file_drop: crate::sdk_spike::local::plugin_file_drop::State,
-    #[cfg(all(windows, feature="sdk-js"))]
-    codex_live: crate::sdk_spike::codex_live::Client,
-    #[cfg(all(windows, feature="sdk-js"))]
-    codex_panel: crate::codex_live_ui::Panel,
     pub(crate) drag_hot: bool,
     drag_departing: bool,
     pub(crate) drag_a: f32,
@@ -1008,8 +975,6 @@ pub struct App {
 
     // 置物架
     pub(crate) shelf_scroll: Spring,
-    #[cfg(windows)]
-    pub(crate) shelf_tools: crate::shelf_tools::Tools,
     pub(crate) shelf_first: usize,
     pub(crate) shelf_menu_rect: Option<Rect>,
     pub(crate) shelf_x: HashMap<PathBuf, Spring>,
@@ -1019,10 +984,6 @@ pub struct App {
     pub(crate) confirm_clear: Option<f64>,
     /// 置物架页的两个分栏：0 = 文件，1 = 剪贴板。
     pub(crate) shelf_tab: usize,
-    #[cfg(windows)]
-    pub(crate) smart_shelf: crate::shelf_smart::SmartShelf,
-    #[cfg(windows)]
-    pub(crate) shelf_api: crate::shelf_smart::ShelfApi,
     pub clipboard: crate::clipboard::Shared,
     pub(crate) clip_first: usize,
     pub(crate) clip_confirm_clear: Option<f64>,
@@ -1071,8 +1032,6 @@ pub struct App {
 
     forced_open_until:f64,
     pub(crate) mouse_passthrough_enabled: bool,
-    #[cfg(windows)]
-    pub island_hotkey_error: bool,
     pub settings_open:bool,
     settings_window:std::sync::Arc<std::sync::Mutex<crate::settings_window::State>>,
     pub displays:Vec<crate::display_layout::Display>,
@@ -1104,10 +1063,6 @@ pub struct App {
     notice_width: Spring,
     notice_details: bool,
     pub pending_messengers:Vec<Unread>,
-    #[cfg(windows)]
-    pub(crate) plugin_notice_ui: crate::plugin_notice_ui::NoticeUi,
-    #[cfg(windows)]
-    pub(crate) plugin_notice_host: crate::plugin_notice_settings::NoticeHost,
     messenger_scroll: f32,
     pub(crate) alerts: std::collections::VecDeque<Alert>,
     pub(crate) history: std::collections::VecDeque<Alert>,
@@ -1188,8 +1143,7 @@ impl App {
             s.visuals.selection.bg_fill = theme::alpha_blue(0.45);
         });
         let settings = model::Settings::load();
-        let mut updates = crate::updates::State::load(model::config_dir().join("update-check.json"));
-        updates.set_auto_update(settings.auto_update);
+        let updates = crate::updates::State::default();
         crate::locale::set(settings.language);
         let clipboard_on = settings.clipboard_history;
         let (bw, bh) = if settings.minimal { (BAR_W_MIN, BAR_H_MIN) } else { (BAR_W, BAR_H) };
@@ -1206,12 +1160,8 @@ impl App {
         let mut weather=crate::weather::State::load(&settings.weather_city,settings.weather_position.as_ref());
         if weather_source.displayed==crate::weather_source_ui::Provider::Qweather {weather.snapshot=weather_source.runtime.snapshot();}
         Self {
-            #[cfg(windows)]
-            wireless_enhancement: crate::bt::halo_component::Component::load(model::config_dir().join("wireless-battery")),
             #[cfg(feature="sdk-js")]
             plugins,
-            #[cfg(all(windows, feature = "sdk-js"))]
-            christmas: christmas_ui::ChristmasUi::default(),
             #[cfg(feature="sdk-js")]
             plugin_form_focused: false,
             #[cfg(feature="sdk-js")]
@@ -1235,12 +1185,6 @@ impl App {
             settings,
             capture_exclusion_request: None,
             capture_exclusion_error: None,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_capture_forced: false,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_active_id: None,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_appearance: Default::default(),
             todos: model::TodoList::load(),
             water: model::Water::default(),
             shelf: model::Shelf::load(),
@@ -1283,19 +1227,11 @@ impl App {
             content_scroll: None,
             wheel_at: -1.0,
             wheel_page_at: -1.0,
-            #[cfg(all(windows, feature="sdk-js"))]
-            plugin_file_drop: Default::default(),
-            #[cfg(all(windows, feature="sdk-js"))]
-            codex_live: Default::default(),
-            #[cfg(all(windows, feature="sdk-js"))]
-            codex_panel: Default::default(),
             drag_hot: false,
             drag_departing: false,
             drag_a: 0.0,
             drag_saved: None,
             shelf_scroll: Spring::new(0.0, 300.0, 0.9),
-            #[cfg(windows)]
-            shelf_tools: Default::default(),
             shelf_first: 0,
             shelf_menu_rect: None,
             shelf_x: HashMap::new(),
@@ -1303,10 +1239,6 @@ impl App {
             icons: Default::default(), avoidance: Default::default(),
             confirm_clear: None,
             shelf_tab: 0,
-            #[cfg(windows)]
-            smart_shelf: Default::default(),
-            #[cfg(windows)]
-            shelf_api: Default::default(),
             clipboard: crate::clipboard::Shared::new(clipboard_on),
             clip_first: 0,
             clip_confirm_clear: None,
@@ -1347,15 +1279,9 @@ impl App {
             #[cfg(feature="sdk-js")]
             settings_plugin:None,
             mouse_passthrough_enabled: false,
-            #[cfg(windows)]
-            island_hotkey_error: false,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
-            #[cfg(windows)]
-            plugin_notice_ui: Default::default(),
-            #[cfg(windows)]
-            plugin_notice_host: Default::default(),
             todo_first: 0, todo_scroll_max: 0, todo_input_rect: None, pet: Default::default(), last_drink: None,
             toast: None, toast_below: false,
             last_input: 0.0, system_idle: None,
@@ -1390,34 +1316,6 @@ impl App {
             supporters: crate::supporters::State::new(model::config_dir().join("supporters")),
             performance: Default::default(), resident: Default::default(), resident_power:(None,false),
         }
-    }
-
-    #[cfg(all(windows, feature="sdk-js"))]
-    pub fn set_plugin_input_state(&mut self, state: crate::input::PluginInputState) {
-        self.plugins.set_input_state(state);
-    }
-
-    #[cfg(windows)]
-    pub fn wireless_compat_store(&self) -> crate::bt::compat::Store {
-        #[cfg(feature = "sdk-js")]
-        let store = self.plugins.wireless_store();
-
-        #[cfg(not(feature = "sdk-js"))]
-        let store = crate::bt::compat::Store::default();
-        store.with_component(self.wireless_enhancement.clone())
-    }
-
-    #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    pub fn material_spec(&self) -> Option<crate::sdk_spike::local::MaterialSpec<'_>> {
-        if self.effective_skin() == model::Skin::GlassLens {
-            return Some(crate::material::glass_lens_spec(bar::animations_enabled()));
-        }
-        self.plugins.active_material()
-    }
-
-    #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    pub fn deactivate_material(&mut self) -> Result<(), String> {
-        self.plugins.activate_material(None, false).map_err(|error| error.to_string())
     }
 
     pub fn say(&mut self, msg: impl Into<String>) {
@@ -2098,17 +1996,6 @@ impl App {
 
     pub fn save_window_before_exit(&self){self.window_layout().close();}
 
-    #[cfg(windows)]
-    pub fn start_tray(&self,state:crate::tray::State)->Option<crate::tray::Tray>{
-        let layout=self.settings_window.clone();
-        let update=self.updates.exit_action();
-        // 原生文件选择框会占用界面线程，托盘退出时直接保存最近一次观察到的布局。
-        crate::tray::Tray::start_with_exit(state,move||{
-            layout.lock().unwrap_or_else(|e|e.into_inner()).close();
-            update.apply();
-        })
-    }
-
     pub fn active_mouse_passthrough_key(&self) -> Option<crate::model::MousePassthroughKey> {
         self.mouse_passthrough_enabled.then_some(self.settings.mouse_passthrough_key)
     }
@@ -2118,6 +2005,11 @@ impl App {
         if self.settings_tab != crate::extras::SETTINGS_TAB_PLUGIN_DETAIL { self.settings_plugin = None; }
         self.settings_open=true;
         self.settings_focus_requested=true;
+    }
+    #[cfg(target_os = "macos")]
+    pub fn open_about(&mut self) {
+        self.settings_tab = 9;
+        self.open_settings();
     }
     pub fn open_settings_category(&mut self,category:usize){
         self.settings_category=category.min(3);
@@ -2506,10 +2398,6 @@ impl App {
             && !self.browser_minimal_active
     }
     pub(crate) fn compact_notices(&self)->bool {
-        #[cfg(windows)]
-        if self.notice.as_ref().is_some_and(|a| matches!(a.source, crate::extras::AlertSource::Plugin { .. })) {
-            return false;
-        }
         self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
     }
 
@@ -2518,8 +2406,7 @@ impl App {
 
     /// 当前歌曲没有进度采样且备用读取不可用时，岛上显示歌名。
     pub(crate) fn music_lyrics_limited(&self)->bool {
-        #[cfg(windows)] {self.media.sampled_at.is_none() && crate::smtc::music_compat::lyrics_limited(&self.media.source)}
-        #[cfg(not(windows))] {false}
+        {false}
     }
 
     pub(crate) fn island_lyric(&self) -> Option<(usize,&str)> {
@@ -2696,8 +2583,6 @@ impl App {
     }
 
     pub(crate) fn expanded_height(&self)->f32 {
-        #[cfg(windows)]
-        if self.plugin_notice_detail_open() { return crate::plugin_notice_ui::DETAIL_HEIGHT; }
         self.page_content_height() + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
     }
 
@@ -2712,23 +2597,9 @@ impl App {
         {
             if let Some(index)=self.page.checked_sub(PAGE_NAMES.len()) {
                 let page=self.status_pages.get(index);
-                #[cfg(windows)]
-                if page.is_some_and(|(id, _)| id == crate::christmas_desktop::PLUGIN_ID) {
-                    return christmas_ui::PAGE_HEIGHT;
-                }
-                #[cfg(windows)]
-                if self.codex_panel.opened && page.is_some_and(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID) {
-                    return crate::codex_live_ui::PAGE_HEIGHT;
-                }
                 let height=page.map_or(
                     crate::plugin_status_ui::STATUS_PAGE_H, |(id,_)|self.plugins.status_height(id, self.plugin_page_has_native_dots()),
                 );
-                #[cfg(windows)]
-                let height = height + page.map_or(0.0, |(id, _)| {
-                    let attribution = if self.plugins.source_attribution(id).is_some() { crate::plugin_status_ui::ATTRIBUTION_HEIGHT } else { 0.0 };
-                    let file_drop = if self.plugins.file_drop_spec(id).is_some() { crate::sdk_spike::local::plugin_file_drop::BAR_HEIGHT } else { 0.0 };
-                    attribution + file_drop
-                });
                 return height;
             }
             if self.page==TODO_PAGE && self.plugins.has_card(){return PH+46.0;}
@@ -2747,10 +2618,6 @@ impl App {
             self.pet.set_body(self.plugins.appearance_pet_body());
             self.plugins.sync_canvas_fonts(&ctx);
         }
-        #[cfg(all(windows, feature = "sdk-material"))]
-        {
-            self.material_appearance = if env.material_active && env.material_appearance.ready { env.material_appearance } else { Default::default() };
-        }
         let dt = match self.last_t {
             Some(t0) => (env.t - t0).clamp(0.0, 0.1) as f32,
             None => 0.0,
@@ -2758,17 +2625,6 @@ impl App {
         let elapsed = self.last_t.map(|at| (env.t - at).max(0.0) as f32).unwrap_or(0.0);
         self.last_t = Some(env.t);
         self.t = env.t;
-        #[cfg(windows)]
-        if let Some(error) = crate::settings_window::HiddenIconsEntry::Island.take_failure(&ctx) {
-            use crate::wechat::HiddenIconsError;
-            self.say(match error {
-                HiddenIconsError::ButtonUnavailable => crate::tr!("没有可显示的隐藏图标", "No hidden icons available"),
-                HiddenIconsError::Busy => crate::tr!("托盘正在响应，请稍后重试", "The tray is busy. Try again shortly."),
-                HiddenIconsError::TaskbarUnavailable | HiddenIconsError::PanelUnavailable =>
-                    crate::tr!("暂时无法打开托盘，请重试", "Could not open the tray. Try again."),
-            });
-            self.toast_below = !self.open;
-        }
         self.fullscreen_hidden=env.fullscreen_hidden;
         if env.fullscreen_hidden { ui.disable(); }
         self.quota_tick();
@@ -2804,21 +2660,12 @@ impl App {
         }
         let mut cmds = Vec::new();
 
-        #[cfg(all(windows, feature="sdk-js"))]
-        self.plugins.poll_selection(&ctx, !env.recording && !env.screen_locked && !env.fullscreen_hidden);
         self.tick(env, dt, elapsed);
-        #[cfg(all(windows, feature="sdk-js"))]
-        self.tick_codex_live(&ctx, env);
         #[cfg(feature="sdk-js")]
         if self.plugins.watch_files_enabled() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         self.sync_device(env);
         self.update_mail_code_alerts(env);
         self.tick_alerts();
-        #[cfg(windows)]
-        self.tick_plugin_notices(&ctx, env);
-        #[cfg(windows)]
-        let plugin_notice_detail = self.plugin_notice_detail_open();
-        #[cfg(not(windows))]
         let plugin_notice_detail = false;
         let hud_active=self.notice.clone();
         if hud_active.as_ref().map(|a|&a.title)!=self.hud_notice.as_ref().map(|a|&a.title)||hud_active.is_none(){self.notice_details=false;}
@@ -2837,8 +2684,7 @@ impl App {
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
             (if self.open {self.page==PERFORMANCE_PAGE} else {(performance_bar || performance_requested) && self.notice.is_none() && !self.island_lyrics_active()});
         let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
-        let resident_power=if performance_requested && performance_visible && !self.open { self.settings.performance_visible_metrics() & crate::performance::Metric::POWER_MASK } else {0};
-        self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,self.settings.performance_temperature,resident_power,&ctx);
+        self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if self.performance_on_bar() {layout.add_performance(self.settings.performance_bar.width(self.live_performance_metrics(),&self.settings.performance_metric_order));}
@@ -2931,21 +2777,6 @@ impl App {
                 i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
             )
         }) };
-        #[cfg(all(windows, feature="sdk-js"))]
-        let (plugin_drop_hovered, dropped) = {
-            self.plugin_file_drop.poll(&self.plugins);
-            let target = self.active_file_drop(env).filter(|_| {
-                env.cursor.is_some_and(|cursor| self.file_drop_panel(win).contains(cursor))
-            });
-            if let Some(id) = target.filter(|_| !dropped.is_empty()).map(str::to_owned) {
-                ctx.input_mut(|input| input.raw.dropped_files.clear());
-                if let Err(error) = self.plugin_file_drop.start(&self.plugins, &id, dropped, &ctx) {
-                    self.messenger_unavailable(error);
-                }
-                (hovering_files, Vec::new())
-            } else { (hovering_files && target.is_some(), dropped) }
-        };
-        #[cfg(not(all(windows, feature="sdk-js")))]
         let plugin_drop_hovered = false;
         let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered;
         if !dropped.is_empty() && self.settings.visible_pages[3] {
@@ -3119,8 +2950,6 @@ impl App {
             if self.open {
                 self.hold_open = false;
                 self.hover_lock = true;
-                #[cfg(windows)]
-                if plugin_notice_detail { self.close_plugin_notice_detail(); }
                 #[cfg(feature="sdk-js")]
                 { self.plugin_keyboard = None; }
                 self.hotkey_waiting_for_mouse = false;
@@ -3221,8 +3050,6 @@ impl App {
         let mut keep_colors:Vec<(usize,usize)>=Vec::new();
         // 毛玻璃：真实模糊下保留柔和投影增加层次；无模糊时阴影再减淡一些，保持轻盈。
         let skin_shadow = if !self.effective_skin().is_glass() {1.0} else if env.glass_blur {0.75} else {0.7};
-        #[cfg(all(windows, feature = "sdk-material"))]
-        let skin_shadow = self.material_appearance.shadow.unwrap_or(skin_shadow);
         let shadow_k = glass::shadow_alpha(0.0, thick) / 0.12 * skin_shadow;
         let island_shadow=|r:Rect,flare:f32,flare_h:f32,radius:f32,strength:f32| if pill {pill_shadow(&painter,r,radius,strength)} else if dock!=model::Dock::Top {shape::shadow_docked(&painter,r,dock,flare,flare_h,radius,strength)} else {shape::shadow(&painter,r,flare,flare_h,radius,strength)};
         // 拿起时投影加深，像被从屏幕边缘提起来。
@@ -3258,19 +3085,6 @@ impl App {
             crate::animated_skin::draw(&painter, body, radius, (!pill).then_some((dock, flare, flare_h)),
                 skin, if surface_motion { self.t } else { 0.0 }, brightness, feather);
         }
-        #[cfg(all(windows, feature = "sdk-material"))]
-        let material_layer = env.material_active.then(|| {
-            let radius=if pill {radius.min(body.width().min(body.height())*0.5)} else {radius};
-            let notch=(!pill).then_some((flare,flare_h));
-            let fallback = if self.glassy() {
-                egui::Shape::Rect(egui::epaint::RectShape::new(
-                    body, radius, self.material_glass_fill(225),
-                    egui::Stroke::new(1.0, Color32::from_white_alpha(80)), egui::StrokeKind::Inside,
-                ))
-            } else { egui::Shape::Noop };
-            let base_slot = if skin == model::Skin::GlassLens { _body_slot } else { None };
-            crate::material::Layer::reserve(&painter, ui.max_rect(), body, radius, pc, notch, dock, self.music_artwork.as_ref(), fallback, base_slot)
-        });
         // 风景在标题、导航和装饰下方，拖动时仍能按本帧选中的时刻取色。
         self.time_island.repaint_after=None;
         if pc>0.45 && (self.page==TIME_ISLAND_PAGE || self.page_from==TIME_ISLAND_PAGE && self.page_e()<PAGE_TURN_DURATION) {
@@ -3295,11 +3109,6 @@ impl App {
             painter.line_segment([center-along*length,center+along*length],egui::Stroke::new(2.5,Color32::from_white_alpha((210.0*strength) as u8)));
         }
         let center_guide=self.paint_center_rim(&painter, body, panel, flare, flare_h, radius, env.screen);
-        #[cfg(all(windows, feature = "sdk-js"))]
-        if !env.fullscreen_hidden && !env.screen_locked && self.plugins.christmas_effects().1 {
-            let outline = (!pill && !minimal_pill).then(|| shape::outline_docked(body, dock, flare, flare_h, radius));
-            crate::christmas_desktop::paint_island(&painter, body, outline.as_deref(), radius);
-        }
         let content_from=crate::skin_paint::shape_count(&ctx,layer);
 
         // 内容只随形体「揭开」：不缩放，按面板裁剪，到 55% 才开始淡入
@@ -3403,10 +3212,6 @@ impl App {
         #[cfg(feature="sdk-js")]
         {self.plugin_form_focused=false;self.plugin_canvas_frame=None;}
         if plugin_notice_detail {
-            #[cfg(windows)]
-            if self.open && reveal > 0.6 {
-                self.draw_plugin_notice_detail(&base, &mut cmds);
-            }
         } else if reveal > 0.004 && !banner && !restoring_lyrics {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
             let c = if reveal < 0.6 { c.ghost() } else { c };
@@ -3509,9 +3314,6 @@ impl App {
             && (self.water_view_t.target != self.water_view as f32 || !self.water_view_t.settled(1.0));
         let scrolling=previous_scroll.zip(self.content_scroll).is_some_and(|((old_id,old_y),(id,y))| old_id==id && old_y!=y);
         let resizing=!self.w.settled(PW) || !self.h.settled(self.expanded_height());
-        #[cfg(windows)]
-        let shelf_visible=matches!(self.smart_shelf,crate::shelf_smart::SmartShelf::Idle);
-        #[cfg(not(windows))]
         let shelf_visible=true;
         let shelf_scrolling=shelf_visible && self.open && self.page==3 && self.shelf_tab==0 && !self.shelf.items.is_empty()
             && (self.shelf_scroll.target!=self.shelf_first as f32 || !self.shelf_scroll.settled(1.0)
@@ -3617,17 +3419,12 @@ impl App {
         #[cfg(feature="sdk-js")]
         let editing = editing || self.plugin_keyboard.is_some() && self.open;
         let shelf_drop_zone = || self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))}));
-        #[cfg(all(windows, feature="sdk-js"))]
-        let file_drop_zone = self.active_file_drop(env).map(|_| rel(panel.intersect(win))).or_else(shelf_drop_zone);
-        #[cfg(not(all(windows, feature="sdk-js")))]
         let file_drop_zone = shelf_drop_zone();
         FrameOut {
             geometry_transitioning,
             region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
             glass: glass_region,
             blur: glass_skin && self.settings.glass_blur,
-            #[cfg(all(windows, feature = "sdk-material"))]
-            material_layer,
             resident_clip,
             hit: rel(next_hit),
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
@@ -3650,25 +3447,6 @@ impl App {
             repaint_after,
             cmds,
         }
-    }
-
-    #[cfg(all(windows, feature="sdk-js"))]
-    fn active_file_drop(&self, env: &Env) -> Option<&str> {
-        if !self.open || self.reveal <= 0.95 || self.drag_hot || self.drag_departing || self.is_editing()
-            || self.position_drag.is_some() || self.drag_glide.is_some()
-            || self.plugin_notice_detail_open() || env.screen_locked || env.fullscreen_hidden
-            || self.page_from != self.page && self.page_e() < PAGE_TURN_DURATION
-        {
-            return None;
-        }
-        let (id, _) = self.status_pages.get(self.page.checked_sub(PAGE_NAMES.len())?)?;
-        self.plugins.file_drop_spec(id).map(|_| id.as_str())
-    }
-
-    #[cfg(all(windows, feature="sdk-js"))]
-    fn file_drop_panel(&self, win: Rect) -> Rect {
-        let panel = self.island_rect(win, self.w.pos, self.h.pos);
-        panel.translate(self.bar_parts(win, panel).0).intersect(win)
     }
 
     fn hit_rect(&self, cx: f32, top: f32, p: f32) -> Rect {
@@ -3727,8 +3505,6 @@ impl App {
     }
     fn unread_count(&self)->usize {
         let count=self.pending_messengers.len()+self.health_badges().len()+usize::from(self.focus_completion_visible());
-        #[cfg(windows)]
-        let count=count+self.plugin_notice_ui.item_count();
         count
     }
     /// 收起时叠放的来源图标，每个客户端各占一个。
@@ -3740,8 +3516,6 @@ impl App {
     /// 收起时叠放区沿胶囊方向的长度。
     fn unread_stack_len(&self,horizontal:bool)->f32 {
         let icons=self.unread_sources().len()+self.health_badges().len();
-        #[cfg(windows)]
-        let icons=icons+self.plugin_notice_ui.collapsed_count();
         let icons=icons as f32;
         if icons==0.0 {0.0}else{32.0+unread_step(horizontal)*(icons-1.0)}
     }
@@ -3871,8 +3645,6 @@ impl App {
         }
         let health=self.health_badges();
         let health_offset=focus+self.pending_messengers.len();
-        #[cfg(windows)]
-        self.draw_plugin_notice_capsule(&inner, health_offset+health.len(), slot, height, self.messenger_scroll, UNREAD_W, cmds);
         for (i,kind) in health.into_iter().enumerate() {
             let cy=2.0+slot*((health_offset+i) as f32+0.5)-self.messenger_scroll;
             if cy< -slot || cy>height+slot {continue;}
@@ -3895,8 +3667,6 @@ impl App {
         let health=self.health_badges();
         let count=self.pending_messengers.len();
         let icons=sources.len()+health.len();
-        #[cfg(windows)]
-        let icons=icons+self.plugin_notice_ui.collapsed_count();
         let step=unread_step(horizontal);
         let at=|k:usize|if horizontal {(16.0+step*k as f32,14.0)}else{(16.0,14.0+step*k as f32)};
         for k in 0..sources.len() {
@@ -3918,8 +3688,6 @@ impl App {
             let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(crate::tr!("{count} 条未读 · 展开挑选", "Unread: {count} · Expand to choose";));
             if button.clicked(){self.reveal_unread();}
         }
-        #[cfg(windows)]
-        self.draw_plugin_notice_stack(c,horizontal,sources.len()+health.len(),step,length,cmds);
         for (i,kind) in health.into_iter().enumerate() {
             let k=sources.len()+i;
             let (x,y)=at(k);
@@ -3950,44 +3718,22 @@ impl App {
     }
 
     pub(crate) fn glassy(&self) -> bool {
-        #[cfg(all(windows, feature = "sdk-material"))]
-        { self.material_appearance.glass_foreground }
-        #[cfg(not(all(windows, feature = "sdk-material")))]
         { false }
     }
 
     pub(crate) fn glass_controls_ready(&self) -> bool {
-        #[cfg(all(windows, feature = "sdk-material"))]
-        { self.glassy() && self.material_appearance.controls && self.material_appearance.ready && self.open && self.reveal >= 0.6 && self.progress() >= 0.985 }
-        #[cfg(not(all(windows, feature = "sdk-material")))]
         { false }
     }
 
     pub(crate) fn glass_control_scale(&self, _response: &egui::Response, press: f32) -> f32 {
-        #[cfg(all(windows, feature = "sdk-material"))]
-        if self.glass_controls_ready() {
-            if let Some(scale) = crate::material::control_scale(&_response.ctx, _response.id) { return scale; }
-        }
         1.0 + 0.14 * press
     }
 
-    #[cfg(all(windows, feature = "sdk-material"))]
-    fn material_glass_fill(&self, alpha: u8) -> Color32 {
-        let (r, g, b) = if self.material_appearance.light { (248, 248, 250) } else { (24, 27, 33) };
-        Color32::from_rgba_unmultiplied(r, g, b, alpha)
-    }
-
     fn island_overlay_fill(&self) -> Color32 {
-        #[cfg(all(windows, feature = "sdk-material"))]
-        if self.glassy() { return self.material_glass_fill(215); }
         self.glass_fill()
     }
 
     pub(crate) fn island_palette(&self)->Option<crate::skin_paint::Palette> {
-        #[cfg(all(windows, feature = "sdk-material"))]
-        if self.glassy() {
-            return Some(if self.material_appearance.light { crate::skin_paint::GLASS_LIGHT_READABLE } else { crate::skin_paint::GLASS_DARK });
-        }
         self.skin_palette()
     }
 
@@ -4563,7 +4309,7 @@ impl App {
                 // 中间的日期时间区不占用两侧的新增、刷新和设置按钮。
                 let left=(hd-12.0).max(140.0).max(left);let right=(hc+clock_w*fit+12.0).min(303.0).min(right);
                 if right>left {
-                    // Windows 没有「抓手」光标，Grab 会变成四向箭头；保持普通箭头，改用岛体内的把手提示。
+                    // 保持普通箭头，用岛体内的把手提示。
                     let response=base.hit_drag(left,4.0,right-left,26.0,"island-position").on_hover_text(crate::tr!("按住拖动位置", "Drag to move"));
                     let (_,press)=base.hover_t(&response);
                     // 展开时保留淡把手；悬停后加亮，按下立即反馈。
@@ -4654,8 +4400,6 @@ impl App {
 
     #[cfg(feature="sdk-js")]
     fn plugin_pins_suppressed(&self, env: &Env) -> bool {
-        #[cfg(windows)]
-        if self.plugin_notice_detail_open() { return true; }
         self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
             || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
     }
@@ -4701,10 +4445,7 @@ impl App {
         let visible = available && self.pet_a > 0.7 && self.progress() < 0.1;
         self.pet.advance(self.dt, visible);
         let state = self.pet_state();
-        let temperatures=if allowed && self.settings.performance_temperature && self.module_on(PERFORMANCE_PAGE) {
-            [self.performance.latest.cpu_temp,self.performance.latest.gpu_temp]
-        }else{[None,None]};
-        self.pet.environment(low_battery,temperatures,self.current_hour);
+        self.pet.environment(low_battery,[None,None],self.current_hour);
         let speed=self.drag_glide.filter(|_|available && bar::animations_enabled())
             .map_or(0.0,|glide|glide.vel/model::ISLAND_OFFSET_MAX as f32);
         self.pet.follow_drag(speed,self.dt);
@@ -4721,30 +4462,7 @@ impl App {
     }
 
     pub(crate) fn right_header_shift(&self)->f32 {
-        if cfg!(windows) && self.settings.show_tray_shortcut {
-            // 托盘固定在图钉左侧，播放时把声波留在托盘左侧。
-            return if self.media.is_music() {56.0} else {28.0};
-        }
         if self.media.is_music() {28.0*smoothstep(0.0,0.65,self.hold_slot)}else{0.0}
-    }
-
-    #[cfg(windows)]
-    fn draw_tray_shortcut(&self,c:&Card) {
-        use crate::settings_window::{HiddenIconsAction, HiddenIconsEntry};
-        if !self.settings.show_tray_shortcut || !self.open || self.reveal<0.85 {return;}
-        let Some(button)=c.edge_control(326.0,4.0,26.0,28.0) else{return;};
-        let entry=HiddenIconsEntry::Island;
-        let busy=matches!(entry.current(c.ui.ctx()),HiddenIconsAction::Opening);
-        let button=if busy {button.ghost().faded(0.55)} else {button};
-        let label=crate::tr!("显示隐藏的图标", "Show hidden icons");
-        let response=button.hit(326.0,4.0,26.0,28.0,"system-tray")
-            .on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,button.live,label));
-        let (hover,press)=button.hover_t(&response);
-        button.circle(339.0,18.0,12.0,Color32::from_white_alpha((hover*28.0+press*20.0) as u8));
-        button.scaled(339.0,18.0,1.0-press*0.08).path(&[(334.5,20.0),(339.0,15.5),(343.5,20.0)],
-            1.7,paint::mix(theme::GRAY,theme::WHITE,0.45+0.55*hover));
-        if response.clicked() {entry.start(c.ui.ctx());}
     }
 
     fn draw_hold_open(&mut self,c:&Card) {
@@ -4773,16 +4491,10 @@ impl App {
     }
 
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) -> bool {
-        #[cfg(windows)]
-        self.draw_tray_shortcut(c);
         let settings_card=if self.side() {c.edge_control(380.0,4.0,28.0,28.0)} else {Some(c.clone())};
         if let Some(c)=settings_card {
             let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(crate::tr!("打开{}设置窗口", "Open {} settings";self.navigation_page_name(self.page)));
             let (hover,press)=c.hover_t(&settings);
-            #[cfg(all(windows, feature = "sdk-material"))]
-            if !self.glassy() || self.glass_controls_ready() {
-                c.material_circle_with_role(&settings,394.0,18.0,13.0,crate::material::ControlRole::Gear);
-            }
             if self.glassy() {
                 let scale=self.glass_control_scale(&settings,press);
                 if !self.glass_controls_ready() {
@@ -4967,12 +4679,6 @@ impl App {
                 let Some(arrow_card)=arrow_card else {continue};
                 let button=arrow_card.hit(x-radius,arrow_y-radius,radius*2.0,radius*2.0,id);
                 let (hover,press)=arrow_card.hover_t(&button);
-                #[cfg(all(windows, feature = "sdk-material"))]
-                if !self.glassy() || self.glass_controls_ready() {
-                    let role=if direction>0.0 {crate::material::ControlRole::NavR} else {crate::material::ControlRole::NavL};
-                    let radius=if self.glassy() {12.0} else {9.0*(1.0-0.08*press)};
-                    arrow_card.material_circle_with_role(&button,x,arrow_y,radius,role);
-                }
                 if self.glassy() {
                     paint::chevron_glass(&arrow_card,x,arrow_y,direction,hover,self.glass_control_scale(&button,press),self.glass_controls_ready());
                 } else {
@@ -5078,61 +4784,11 @@ impl App {
 
     #[cfg(feature="sdk-js")]
     fn status_values_blocked(&self, env: &Env) -> bool {
-        #[cfg(all(windows,feature="sdk-material"))]
-        if self.material_capture_forced {return true;}
         let exclude=self.settings.exclude_from_capture || self.capture_exclusion_request==Some(true);
         crate::plugin_status_ui::sensitive_values_blocked(exclude,env)
     }
 
-    #[cfg(all(test, windows, feature="sdk-js"))]
-    pub(crate) fn use_codex_live_test_connection(&mut self, url: String, token: &str) {
-        self.codex_live = crate::sdk_spike::codex_live::Client::for_test(url, token);
-    }
-
-    #[cfg(all(windows, feature="sdk-js"))]
-    fn tick_codex_live(&mut self, ctx: &egui::Context, env: &Env) {
-        let authorized = self.plugins.codex_live_granted(crate::codex_live_ui::SAMPLE_ID);
-        self.codex_live.poll(authorized && !env.screen_locked, ctx);
-        let on_page = self.page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index))
-            .is_some_and(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID);
-        if !authorized || !on_page || !self.open || env.screen_locked || env.fullscreen_hidden {
-            self.codex_panel.reset();
-        }
-    }
-
     fn render_page(&mut self, page: usize, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        #[cfg(all(windows, feature = "sdk-js"))]
-        if page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index))
-            .is_some_and(|(id, _)| id == crate::christmas_desktop::PLUGIN_ID)
-        {
-            let visible = self.open && !env.fullscreen_hidden && !env.screen_locked;
-            if c.live { self.plugin_form_focused = false; }
-            self.christmas_page(c, header, visible);
-            return;
-        }
-        #[cfg(all(windows, feature="sdk-js"))]
-        if page == self.page && self.codex_live.is_configured()
-            && page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index))
-                .is_some_and(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID && self.plugins.codex_live_granted(id))
-        {
-            let visible = self.open && !env.fullscreen_hidden && !env.screen_locked;
-            if visible {
-                self.codex_panel.heading(c, self.codex_live.pending().len());
-            }
-            if self.codex_panel.opened {
-                let show_details = visible && !self.status_values_blocked(env);
-                let response = self.codex_panel.draw(c, &mut self.codex_live, show_details);
-                if c.live {
-                    self.plugin_form_focused = response.focused;
-                    if response.request_focus { cmds.push(Cmd::Focus); }
-                    self.plugin_canvas_frame = Some((page, crate::plugin_status_ui::InteractionResponse {
-                        canvas_scroll: response.scroll_area,
-                        ..Default::default()
-                    }));
-                }
-                return;
-            }
-        }
         #[cfg(feature="sdk-js")]
         if let Some((id,_))=page.checked_sub(PAGE_NAMES.len()).and_then(|index|self.status_pages.get(index)) {
             let backdrop=crate::plugin_status_ui::StatusBackdrop{
@@ -5153,22 +4809,6 @@ impl App {
             if prompt_pending {
                 if c.live { self.plugin_form_focused=false; }
                 return;
-            }
-            #[cfg(windows)]
-            if let Some((label,url,time))=self.plugins.source_attribution(id) {
-                let top=self.plugins.status_height(id, self.plugin_page_has_native_dots());
-                crate::plugin_status_ui::draw_attribution(&page_card,id,top,label,url,time);
-            }
-            #[cfg(windows)]
-            if self.plugins.file_drop_spec(id).is_some() {
-                let mut top = self.plugins.status_height(id, self.plugin_page_has_native_dots());
-                if self.plugins.source_attribution(id).is_some() { top += crate::plugin_status_ui::ATTRIBUTION_HEIGHT; }
-                let hovering = self.active_file_drop(env) == Some(id.as_str())
-                    && env.cursor.is_some_and(|cursor| c.painter.clip_rect().contains(cursor))
-                    && c.ui.input(|input| !input.raw.hovered_files.is_empty());
-                let nav_space = if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H + 24.0 } else { 31.0 };
-                let footer = c.to_local(c.painter.clip_rect().max).y - nav_space;
-                self.plugin_file_drop.draw(&page_card, &self.plugins, id, (top - 4.0).min(footer), hovering);
             }
             if c.live {
                 self.plugin_form_focused=interaction.focused;
@@ -5314,10 +4954,6 @@ impl App {
             if let Some(minutes)=focus_finished {
                 self.plugins.focus_finished(chrono::Utc::now().timestamp(),minutes,todo_on,calendar_on,quota_on);
             }
-            #[cfg(windows)]
-            for notice in self.plugins.take_script_notices(self.settings.notifications,chrono::Utc::now().timestamp_millis()) {
-                self.receive_plugin_notice(notice);
-            }
             self.sync_status_pages();
             crate::resources::PLUGIN_FRAME_US.store(plugin_start.elapsed().as_micros() as usize,std::sync::atomic::Ordering::Relaxed);
         }
@@ -5377,8 +5013,6 @@ impl App {
             self.clipboard.set_enabled(self.clipboard_active());
         }
         self.shelf_scroll.target = self.shelf_first as f32;
-        #[cfg(windows)]
-        self.poll_shelf_tools();
         self.shelf_scroll.step(dt);
         if let Some(at) = self.confirm_clear {
             if self.t - at > 3.0 {
@@ -5422,8 +5056,6 @@ impl App {
         if self.media.source != np.source || other_song { self.ly=LyricsState::default(); }
         self.media = np;
         // 播放器版本比已适配的旧、歌词无法同步：岛下浮出一句提示（与网易云不支持跳转的提示同一样式），同一播放器版本只提醒一次。
-        #[cfg(windows)]
-        if let Some(message)=crate::smtc::music_compat::take_update_notice() {self.say(message);self.toast_below=true;}
         if let Some(image)=&self.media.artwork {
             if !self.music_artwork.as_ref().is_some_and(|(old,_)|std::sync::Arc::ptr_eq(old,image)) {
                 self.music_artwork=Some((image.clone(),ctx.load_texture("music-artwork",image.clone(),egui::TextureOptions::LINEAR)));
@@ -5560,11 +5192,6 @@ impl App {
     pub fn on_drop(&mut self, files: Vec<PathBuf>) {
         if !self.settings.visible_pages[3] || files.is_empty() { return; }
         self.shelf_tab = 0;
-        #[cfg(windows)]
-        {
-            self.shelf_tools.selection = None;
-            self.smart_shelf = Default::default();
-        }
         self.drag_hot = false;
         self.drag_departing = false;
         self.drag_saved = None;

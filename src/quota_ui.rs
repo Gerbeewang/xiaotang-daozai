@@ -1,10 +1,11 @@
 //! 同心额度环、账号选择及账号设置。
 use crate::{app::{App,Cmd},extras::{settings_control_row},paint::{Card,H},quota::{self,Accent,Account,Amount,Config,Provider,RelayIcon,Snapshot},theme::{self,W}};
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use eframe::egui::{self,Color32};
 use std::collections::{HashMap,HashSet};
 use chrono::Datelike;
+
+/// 常驻余额起点相对图标中心的距离。计入槽宽时需扣除图标槽的右半边。
+const BALANCE_TEXT_X: f32 = 18.0;
 
 fn claude_local_notice()->&'static str {
     crate::tr!("由于 Claude 对网络使用环境要求较高，岛仔不会使用登录凭证向 Claude 服务发送任何请求，只读取本机用量记录与缓存，自动显示其中的重置时间；缺少有效记录时，显示“重置时间未知”。", "Daozai reads local Claude usage records and cached reset times. It does not send requests to Claude using your credentials. Missing reset times are shown as unknown.")
@@ -562,7 +563,10 @@ impl App {
     pub(crate) fn quota_balance_layout(&self,ctx:&egui::Context)->Vec<(usize,f32)>{
         self.quota_bar_indices().iter().enumerate().filter_map(|(position,index)|{
             let account=&self.quota.config.accounts[*index];
-            let extra=if let Some(text)=self.quota.tail_text(&account.id){ctx.fonts(|fonts|fonts.layout_no_wrap(text,theme::font(theme::size::PILL_CLOCK,W::Bold),theme::WHITE).size().x).ceil()+6.0}
+            let extra=if let Some(text)=self.quota.tail_text(&account.id){
+                let gap=if account.provider.balance(){BALANCE_TEXT_X-27.0/2.0}else{6.0};
+                ctx.fonts(|fonts|fonts.layout_no_wrap(text,theme::font(theme::size::PILL_CLOCK,W::Bold),theme::WHITE).size().x).ceil()+gap
+            }
                 else if account.provider.balance()&&self.quota.balance_loading(&account.id){22.0}
                 else{return None;};
             Some((position,extra))
@@ -587,7 +591,7 @@ impl App {
                     if let Some(text)=self.quota.balance_text(&a.id){
                         let wallet=snapshot.and_then(|s|s.wallet.as_ref());
                         let color=if stale{theme::GRAY}else if wallet.is_some_and(|w|!w.available||w.primary().total<=0.0){Color32::from_rgb(255,166,77)}else{theme::WHITE};
-                        c.text(icon_x+18.0,21.0,&text,theme::size::PILL_CLOCK,W::Bold,color,H::Left);
+                        c.text(icon_x+BALANCE_TEXT_X,21.0,&text,theme::size::PILL_CLOCK,W::Bold,color,H::Left);
                     }else if loading{
                         let active=(self.t*3.0) as usize%3;
                         for dot in 0..3{c.circle(icon_x+20.0+dot as f32*5.0,15.0,1.65,theme::GRAY.gamma_multiply(if dot==active{1.0}else{0.35}));}
@@ -651,7 +655,7 @@ impl App {
             c.text(43.0,80.0,crate::tr!("连接 AI 账号，查看剩余额度", "Connect an AI account to see its remaining quota"),10.5,W::Regular,theme::GRAY,H::Left);
             let(r,b)=crate::paint::material_capsule(c,43.0,92.0,94.0,24.0,"add-quota-account",theme::BTN,theme::BTN_HOVER,
                 self.glassy().then_some((self.glass_controls_ready(),0.16,0.42)),
-                #[cfg(all(windows, feature = "sdk-material"))] ControlRole::QuotaAdd);
+                );
             b.text(90.0,108.0,crate::tr!("添加账号", "Add account"),10.0,W::Semibold,theme::WHITE,H::Center);if r.clicked(){self.settings_tab=11;self.open_settings();}return;
         };
         let start=pos/3*3;
@@ -1057,12 +1061,16 @@ impl App {
                     if previous!=self.quota.relay_user_token{self.quota.api_key.clear();self.quota.relay_user_id.clear();self.quota.note.clear();}
                 });
             }
-            settings_control_row(ui,crate::tr!("备注", "Label"),56.0,|ui|{ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.alias).vertical_align(egui::Align::Center).hint_text(crate::tr!("例如：个人、工作、备用", "e.g. Personal, Work, Backup")))});
+            settings_control_row(ui,crate::tr!("备注", "Label"),56.0,|ui|{
+                let hint=crate::tr!("例如：个人、工作、备用", "e.g. Personal, Work, Backup");
+                ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.alias)
+                    .vertical_align(egui::Align::Center).hint_text_font(egui::TextStyle::Small).hint_text(hint))
+            });
             if self.quota.provider.api_key(){
                 let provider=self.quota.provider;
                 let user_token=provider==Provider::NewApi&&self.quota.relay_user_token;
                 let custom=provider==Provider::RelayCustom;
-                ui.label(if custom{crate::tr!("查询脚本和凭据由 Windows 加密保存在本机。", "Windows encrypts and stores the query script and credentials on this device.")}else{crate::tr!("仅查询额度；凭据保存在 Windows 凭据管理器，不写入配置或缓存。", "Reads quota only. Credentials are stored in Windows Credential Manager.")});
+                ui.label(crate::tr!("此版本无法安全保存 API 凭据，暂不支持添加此类账号。", "This version cannot securely save API credentials or add this type of account."));
                 ui.add_enabled_ui(self.quota.api_connecting.is_none(),|ui|{
                     if provider.relay(){
                         if self.quota.connect_target.is_some(){ui.label(crate::tr!("使用已保存的 {} 接口", "Use the saved {} connection";provider.display_name()));}
@@ -1213,7 +1221,18 @@ impl App {
     }
     fn quota_file_form(&mut self,ui:&mut egui::Ui){
         let local=self.quota.provider==Provider::Claude;
-        ui.label(if local{crate::tr!("本地用量 JSON 文件", "Local usage JSON")}else{crate::tr!("登录 JSON 文件", "Login JSON")});ui.horizontal(|ui|{ui.add_sized([(ui.available_width()-70.0).max(100.0),28.0],egui::TextEdit::singleline(&mut self.quota.source).vertical_align(egui::Align::Center).hint_text(if local{crate::tr!("选择 Claude 本地用量记录", "Choose a local Claude usage file")}else{crate::tr!("选择该账号的登录文件", "Choose the account's login file")}));if ui.add_sized([62.0,28.0],egui::Button::new(crate::tr!("选择…", "Browse…"))).clicked(){self.pending.push(Cmd::QuotaChooseFile);}});
+        ui.label(if local{crate::tr!("本地用量 JSON 文件", "Local usage JSON")}else{crate::tr!("登录 JSON 文件", "Login JSON")});
+        ui.horizontal(|ui|{
+            // 先量出按钮单行所需的宽度，避免省略号换行后把整行撑高。
+            let browse=egui::WidgetText::from(crate::tr!("选择…", "Browse…"))
+                .into_galley(ui,Some(egui::TextWrapMode::Extend),f32::INFINITY,egui::TextStyle::Button);
+            let button_width=(browse.size().x+2.0*ui.spacing().button_padding.x).ceil().max(62.0);
+            let input_width=(ui.available_width()-button_width-ui.spacing().item_spacing.x).max(100.0);
+            let hint=if local{crate::tr!("选择 Claude 本地用量记录", "Choose a local Claude usage file")}else{crate::tr!("选择该账号的登录文件", "Choose the account's login file")};
+            ui.add_sized([input_width,28.0],egui::TextEdit::singleline(&mut self.quota.source)
+                .vertical_align(egui::Align::Center).hint_text(hint));
+            if ui.add_sized([button_width,28.0],egui::Button::new(browse)).clicked(){self.pending.push(Cmd::QuotaChooseFile);}
+        });
         if self.quota.provider==Provider::Kiro{
             if ui.add_enabled(self.quota.kiro_connecting.is_none()&&!self.quota.source.trim().is_empty(),egui::Button::new(crate::tr!("验证并连接", "Verify and connect"))).clicked(){self.quota_start_kiro(self.quota.source.trim().into());}
         }else if ui.button(crate::tr!("添加账号", "Add account")).clicked(){match self.quota.config.add(self.quota.provider,self.quota.alias.clone(),self.quota.source.trim().into()){Ok(())=>{self.quota.alias.clear();self.quota.source.clear();self.quota.note=crate::tr!("账号已添加", "Account added").into();},Err(e)=>self.quota.note=e}}

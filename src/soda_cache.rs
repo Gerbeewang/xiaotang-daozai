@@ -134,18 +134,15 @@ const LIMIT:u64=1024*1024*1024;
 
 /// 只读打开的缓存内容：Windows 下为内存映射，其余平台整份读入（仅开发用途）。
 struct Snapshot {
-    #[cfg(windows)] map:memmap2::Mmap,
-    #[cfg(not(windows))] data:Vec<u8>,
+    data:Vec<u8>,
 }
 impl Snapshot {
     fn open(file:&std::fs::File)->Option<Self>{
         // SAFETY：只读映射；LMDB 打开期间不会截短数据文件，且有映射时 Windows 拒绝截短；所有偏移都经越界检查。
-        #[cfg(windows)] {Some(Self{map:unsafe{memmap2::Mmap::map(file)}.ok()?})}
-        #[cfg(not(windows))] {use std::io::Read;let mut data=Vec::new();(&*file).read_to_end(&mut data).ok()?;Some(Self{data})}
+        {use std::io::Read;let mut data=Vec::new();(&*file).read_to_end(&mut data).ok()?;Some(Self{data})}
     }
     fn bytes(&self)->&[u8]{
-        #[cfg(windows)] {&self.map}
-        #[cfg(not(windows))] {&self.data}
+        {&self.data}
     }
 }
 

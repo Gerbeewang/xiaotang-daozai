@@ -82,35 +82,6 @@ impl Guard {
 }
 pub static GUARD:Guard=Guard::new();
 
-#[cfg(windows)]
-pub fn snapshot()->Option<Snapshot>{
-    use std::ffi::c_void;
-    #[repr(C)] #[derive(Default)]
-    struct Memory {size:u32,faults:u32,peak:usize,working:usize,paged_peak:usize,paged:usize,nonpaged_peak:usize,nonpaged:usize,pagefile:usize,pagefile_peak:usize,private:usize}
-    #[repr(C)] #[derive(Default)]
-    struct Thread {size:u32,usage:u32,id:u32,owner:u32,base:i32,delta:i32,flags:u32}
-    #[link(name="kernel32")]
-    extern "system" {
-        fn GetCurrentProcess()->*mut c_void;
-        fn GetCurrentProcessId()->u32;
-        fn K32GetProcessMemoryInfo(process:*mut c_void,memory:*mut Memory,size:u32)->i32;
-        fn GetProcessHandleCount(process:*mut c_void,count:*mut u32)->i32;
-        fn CreateToolhelp32Snapshot(flags:u32,pid:u32)->*mut c_void;
-        fn Thread32First(snapshot:*mut c_void,entry:*mut Thread)->i32;
-        fn Thread32Next(snapshot:*mut c_void,entry:*mut Thread)->i32;
-        fn CloseHandle(handle:*mut c_void)->i32;
-    }
-    unsafe {
-        let mut memory=Memory{size:std::mem::size_of::<Memory>()as u32,..Default::default()};let mut handles=0;
-        if K32GetProcessMemoryInfo(GetCurrentProcess(),&mut memory,memory.size)==0 || GetProcessHandleCount(GetCurrentProcess(),&mut handles)==0{return None;}
-        let snapshot=CreateToolhelp32Snapshot(4,0);if snapshot as isize == -1{return None;}
-        let mut entry=Thread{size:std::mem::size_of::<Thread>()as u32,..Default::default()};let mut threads=0;
-        let mut valid=Thread32First(snapshot,&mut entry);
-        while valid!=0 {if entry.owner==GetCurrentProcessId(){threads+=1;}valid=Thread32Next(snapshot,&mut entry);}
-        CloseHandle(snapshot);Some(Snapshot{private_bytes:memory.private,working_bytes:memory.working,handles,threads})
-    }
-}
-#[cfg(not(windows))]
 pub fn snapshot()->Option<Snapshot>{None}
 
 const LOG_LIMIT:u64=512*1024;
@@ -151,13 +122,6 @@ fn record(value:Snapshot)->String {
     let ([timeout,outdated,lost,oom,other],submitted)=eframe::egui_wgpu::winit::take_surface_failures();
     if timeout+outdated+lost+oom+other+submitted>0 {
         let _=write!(line," wgpu_skipped={} wgpu_surface_timeout={timeout} wgpu_surface_outdated={outdated} wgpu_surface_lost={lost} wgpu_surface_oom={oom} wgpu_surface_other={other} wgpu_skip_submit={submitted}",timeout+outdated+lost+oom+other);
-    }
-    #[cfg(windows)]
-    {
-        let (created,reused)=wgpu::hal::dx12::upload_buffer_stats();
-        if created+reused>0 {
-            let _=write!(line," dx12_upload_created={created} dx12_upload_reused={reused}");
-        }
     }
     for lane in [&POLLER,&ARTWORK,&COVER,&LYRICS,&NATIVE_LYRICS,&CONTROL,&VOLUME,&ASYNC,&ASYNC_ARTWORK,&MONITOR] {
         let _=write!(line," {}={}/{}/{}/{}",lane.name,lane.active(),lane.limit,lane.started.load(Ordering::Relaxed),lane.denied.load(Ordering::Relaxed));
@@ -246,16 +210,5 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
         std::fs::remove_dir(root).unwrap();
-    }
-    #[cfg(windows)]
-    #[test]
-    fn sampling_does_not_leak_snapshot_handles(){
-        // 句柄数是整个测试进程的，并行的其他测试也会开关线程和连接；取三轮中增长最小的一轮判断。
-        // 真正的泄漏每次采样至少多一个句柄，100 次采样会多出上百个，三轮都会超标。
-        let growth=(0..3).map(|_|{
-            let before=snapshot().unwrap();for _ in 0..100{let sample=snapshot().unwrap();assert!(sample.threads>0 && sample.private_bytes>0);}
-            snapshot().unwrap().handles.saturating_sub(before.handles)
-        }).min().unwrap();
-        assert!(growth<=8,"采样 100 次后句柄增长 {growth} 个");
     }
 }
