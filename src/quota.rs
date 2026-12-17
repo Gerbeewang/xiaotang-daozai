@@ -12,6 +12,8 @@ pub(crate) mod doubao;
 mod claude;
 #[path="workbuddy_quota.rs"]
 pub(crate) mod workbuddy;
+#[path="balance_quota.rs"]
+pub(crate) mod balances;
 #[path="deepseek_quota.rs"]
 pub(crate) mod deepseek;
 #[path="plan_quota.rs"]
@@ -42,24 +44,26 @@ impl Discovery {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Provider { #[default] Codex, Claude, Kimi, GrokBot, Gemini, ZCode, WorkBuddy, DeepSeek, OpenCodeGo, MiniMax, Glm, NewApi, OneApi, Sub2Api, Kiro, Doubao, RelayGeneral, RelayCustom, Antigravity }
+pub enum Provider { #[default] Codex, Claude, Kimi, GrokBot, Gemini, ZCode, WorkBuddy, DeepSeek, OpenCodeGo, MiniMax, Glm, NewApi, OneApi, Sub2Api, Kiro, Doubao, RelayGeneral, RelayCustom, Antigravity, Moonshot, OpenRouter, Vercel, Ai302, RelayUrl }
 impl Provider {
-    // 旧配置保留全部服务，只为 Mac 上可以实际读取的来源提供连接入口。
-    pub(crate) const CONNECTABLE:[Self;5]=[Self::Codex,Self::Claude,Self::Kimi,Self::Kiro,Self::WorkBuddy];
-    pub(crate) fn can_connect(self)->bool{Self::CONNECTABLE.contains(&self)}
-    pub const ALL: [Self; 19] = [Self::Codex, Self::Claude, Self::Kimi, Self::GrokBot, Self::Gemini, Self::ZCode, Self::WorkBuddy, Self::DeepSeek, Self::OpenCodeGo, Self::MiniMax, Self::Glm, Self::NewApi, Self::OneApi, Self::Sub2Api, Self::Kiro, Self::Doubao, Self::RelayGeneral, Self::RelayCustom, Self::Antigravity];
-    pub fn name(self) -> &'static str { match self {Self::Codex=>"Codex",Self::Claude=>"Claude",Self::Kimi=>"Kimi",Self::GrokBot=>"Grok Bot",Self::Gemini=>"Gemini",Self::ZCode=>"ZCode",Self::WorkBuddy=>"WorkBuddy",Self::DeepSeek=>"DeepSeek",Self::OpenCodeGo=>"OpenCode Go",Self::MiniMax=>"MiniMax",Self::Glm=>"GLM",Self::NewApi=>"New API",Self::OneApi=>"One API",Self::Sub2Api=>"Sub2API",Self::Kiro=>"Kiro",Self::Doubao=>"豆包",Self::RelayGeneral=>"通用余额",Self::RelayCustom=>"自定义查询",Self::Antigravity=>"Antigravity"} }
+    pub(crate) const BALANCES: [Self;5] = [Self::DeepSeek,Self::Moonshot,Self::OpenRouter,Self::Ai302,Self::Vercel];
+    pub(crate) const PLANS: [Self;3] = [Self::Glm,Self::MiniMax,Self::OpenCodeGo];
+    pub(crate) const LOCAL: [Self;5] = [Self::Codex,Self::Claude,Self::Kimi,Self::Kiro,Self::WorkBuddy];
+    pub(crate) fn can_connect(self)->bool{self.api_key() || Self::LOCAL.contains(&self)}
+    pub const ALL: [Self; 24] = [Self::Codex, Self::Claude, Self::Kimi, Self::GrokBot, Self::Gemini, Self::ZCode, Self::WorkBuddy, Self::DeepSeek, Self::OpenCodeGo, Self::MiniMax, Self::Glm, Self::NewApi, Self::OneApi, Self::Sub2Api, Self::Kiro, Self::Doubao, Self::RelayGeneral, Self::RelayCustom, Self::Antigravity, Self::Moonshot, Self::OpenRouter, Self::Vercel, Self::Ai302, Self::RelayUrl];
+    pub fn name(self) -> &'static str { match self {Self::Codex=>"Codex",Self::Claude=>"Claude",Self::Kimi=>"Kimi",Self::GrokBot=>"Grok Bot",Self::Gemini=>"Gemini",Self::ZCode=>"ZCode",Self::WorkBuddy=>"WorkBuddy",Self::DeepSeek=>"DeepSeek",Self::OpenCodeGo=>"OpenCode Go",Self::MiniMax=>"MiniMax",Self::Glm=>"GLM",Self::NewApi=>"New API",Self::OneApi=>"One API",Self::Sub2Api=>"Sub2API",Self::Kiro=>"Kiro",Self::Doubao=>"豆包",Self::RelayGeneral=>"通用余额",Self::RelayCustom=>"自定义查询",Self::Antigravity=>"Antigravity",Self::Moonshot=>"Kimi API",Self::OpenRouter=>"OpenRouter",Self::Vercel=>"Vercel AI Gateway",Self::Ai302=>"302.AI",Self::RelayUrl=>"Relay URL"} }
     pub(crate) fn display_name(self) -> &'static str {
         match self {
             Self::Doubao => crate::tr!("豆包", "Doubao"),
+            Self::RelayUrl => crate::tr!("自定义余额 URL", "Custom balance URL"),
             Self::RelayGeneral => crate::tr!("通用余额", "General balance"),
             Self::RelayCustom => crate::tr!("自定义查询", "Custom query"),
             _ => self.name(),
         }
     }
-    pub fn api_key(self)->bool{matches!(self,Self::OpenCodeGo|Self::MiniMax|Self::Glm)||self.relay()}
-    pub fn relay(self)->bool{matches!(self,Self::NewApi|Self::OneApi|Self::Sub2Api|Self::RelayGeneral|Self::RelayCustom)}
-    pub fn balance(self)->bool{matches!(self,Self::WorkBuddy|Self::DeepSeek)||self.relay()}
+    pub fn api_key(self)->bool{Self::BALANCES.contains(&self)||Self::PLANS.contains(&self)||self.relay()}
+    pub fn relay(self)->bool{matches!(self,Self::NewApi|Self::OneApi|Self::Sub2Api|Self::RelayGeneral|Self::RelayCustom|Self::RelayUrl)}
+    pub fn balance(self)->bool{self==Self::WorkBuddy||Self::BALANCES.contains(&self)||self.relay()}
     fn parse(s: &str) -> Option<Self> {if s.eq_ignore_ascii_case("grokbot"){return Some(Self::GrokBot);}if s.eq_ignore_ascii_case("doubao"){return Some(Self::Doubao);}Self::ALL.into_iter().find(|p|p.name().eq_ignore_ascii_case(s))}
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,6 +165,7 @@ impl Config {
     pub fn add(&mut self,provider:Provider,alias:String,source:PathBuf)->Result<(),String>{
         if provider==Provider::ZCode{return Err(ZCODE_RECONNECT.into());}
         if !provider.can_connect(){return Err("Mac 版暂不支持连接此服务".into());}
+        if provider.api_key(){return Err("请在添加账号中填写 API Key 查询额度".into());}
         if provider==Provider::Kiro{return kiro::add(self,&source,&alias);}
         if provider==Provider::WorkBuddy{return Err("请连接本机 WorkBuddy 客户端".into());}
         if provider==Provider::Claude{return self.import_claude(&source,&alias).map(|_|());}
@@ -430,9 +435,9 @@ fn codex_window(v:&Value)->Option<Window>{
     Some(Window{label:cadence(seconds),seconds,remaining:(100.0-used).clamp(0.0,100.0) as f32,reset:reset(&v["reset_at"]),amount:None})
 }
 pub fn parse(provider:Provider,v:&Value)->Result<Snapshot,String>{
+    if provider==Provider::DeepSeek{return deepseek::parse(v);}
     if provider.api_key(){return Err("请使用对应服务的地区及协议解析额度".into());}
     if provider==Provider::WorkBuddy{return workbuddy::parse(v);}
-    if provider==Provider::DeepSeek{return deepseek::parse(v);}
     if provider==Provider::GrokBot{return grok::parse(v);}
     if provider==Provider::Gemini{return gemini::parse(v);}
     if provider==Provider::Kiro{return kiro::parse(v);}
@@ -502,7 +507,7 @@ pub struct Event {pub id:String,pub result:Result<Snapshot,String>}
 #[derive(Default)]
 struct Pending {accounts:Option<Vec<Account>>,running:bool,cooldowns:HashMap<(String,Option<String>,PathBuf),(Instant,String)>}
 type PendingAccounts = std::sync::Arc<std::sync::Mutex<Pending>>;
-fn service_group(provider:Provider)->usize{match provider{Provider::DeepSeek=>1,Provider::WorkBuddy=>2,Provider::OpenCodeGo=>3,Provider::MiniMax=>4,Provider::Glm=>5,Provider::NewApi|Provider::RelayGeneral|Provider::RelayCustom=>6,Provider::OneApi=>7,Provider::Sub2Api=>8,Provider::Kiro=>9,Provider::Antigravity=>10,_=>0}}
+fn service_group(provider:Provider)->usize{match provider{Provider::DeepSeek=>1,Provider::WorkBuddy=>2,Provider::OpenCodeGo=>3,Provider::MiniMax=>4,Provider::Glm=>5,Provider::NewApi|Provider::RelayGeneral|Provider::RelayCustom|Provider::RelayUrl=>6,Provider::OneApi=>7,Provider::Sub2Api=>8,Provider::Kiro=>9,Provider::Antigravity=>10,Provider::Moonshot=>11,Provider::OpenRouter=>12,Provider::Vercel=>13,Provider::Ai302=>14,_=>0}}
 struct Worker {pending:PendingAccounts,wake:mpsc::SyncSender<()>}
 pub struct Service {
     workers:HashMap<usize,Worker>,
@@ -513,7 +518,7 @@ impl Service {
     pub fn start()->Self{let(results,rx)=mpsc::channel();Self{workers:HashMap::new(),results,rx}}
     pub fn refresh(&mut self,accounts:Vec<Account>)->bool{self.refresh_with(accounts,fetch)}
     fn refresh_with(&mut self,accounts:Vec<Account>,run:impl Fn(&ureq::Agent,&Account)->Result<Snapshot,(String,u64)>+Clone+Send+'static)->bool{
-        let mut groups:Vec<Vec<Account>>=(0..11).map(|_|Vec::new()).collect();
+        let mut groups:Vec<Vec<Account>>=(0..=Provider::ALL.into_iter().map(service_group).max().unwrap_or(0)).map(|_|Vec::new()).collect();
         for account in accounts.into_iter().filter(Account::can_refresh){groups[service_group(account.provider)].push(account);}
         for (group,accounts) in groups.into_iter().enumerate(){
             if let Some(worker)=self.workers.get(&group){
@@ -581,13 +586,22 @@ fn http_agent_with_connect_timeout(timeout:Duration)->ureq::Agent{
     if let Some(proxy)=proxy.and_then(|s|ureq::Proxy::new(s).ok()){builder=builder.proxy(proxy);}
     builder.build()
 }
-pub(crate) fn system_proxy()->Option<String>{None}
+pub(crate) fn system_proxy()->Option<String>{
+    // 从访达启动的进程通常没有代理环境变量。多个服务同时刷新时共享系统查询。
+    static PROXY: std::sync::Mutex<Option<(Instant,Option<String>)>> = std::sync::Mutex::new(None);
+    let mut cache=PROXY.lock().ok()?;
+    if let Some((at,proxy))=&*cache {
+        if at.elapsed()<Duration::from_secs(15){return proxy.clone();}
+    }
+    let proxy=crate::updates::macos_proxy();
+    *cache=Some((Instant::now(),proxy.clone()));
+    proxy
+}
 fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
     if account.provider.api_key(){return api::fetch(agent,account);}
     if account.provider==Provider::Claude{return claude::fetch(account).map_err(|e|(e,0));}
     if account.provider==Provider::ZCode{return Err((ZCODE_RECONNECT.into(),0));}
     if account.provider==Provider::WorkBuddy{return workbuddy::fetch(agent,account);}
-    if account.provider==Provider::DeepSeek{return deepseek::fetch(agent,account);}
     if account.provider==Provider::GrokBot{return grok::fetch(agent,account);}
     if account.provider==Provider::Gemini{return gemini::fetch(agent,account);}
     if account.provider==Provider::Kiro{return kiro::fetch(agent,account);}
@@ -700,7 +714,7 @@ fn fetch_subscription_at(agent:&ureq::Agent,account:&Account,url:&str)->Result<S
         for provider in Provider::ALL {
             let account=Account{id:provider.name().into(),provider,alias:"旧账号".into(),
                 source:"fixture".into(),slot:Some("saved".into()),enabled:true,pinned:true};
-            if matches!(provider,Provider::Codex|Provider::Claude|Provider::Kimi|Provider::Kiro|Provider::WorkBuddy) {
+            if !matches!(provider,Provider::GrokBot|Provider::Gemini|Provider::ZCode|Provider::Doubao|Provider::Antigravity) {
                 assert!(account.can_refresh());
             } else {
                 assert!(!account.can_refresh());

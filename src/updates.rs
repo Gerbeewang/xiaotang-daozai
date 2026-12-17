@@ -1,4 +1,6 @@
-//! Mac 版只在用户点击时检查本仓库正式发布的版本。下载和安装由浏览器与访达处理。
+//! Mac 版只在用户点击时检查本仓库正式发布的版本。只安装经过签名校验的同架构更新。
+#[cfg(target_os = "macos")]
+mod install;
 use eframe::egui;
 use std::{io::Read, sync::mpsc, time::Duration};
 
@@ -15,6 +17,8 @@ fn latest_api() -> String {
 struct Release {
     tag: String,
     dmg: Option<String>,
+    #[cfg(target_os = "macos")]
+    package: Option<install::Package>,
 }
 
 type Check = Result<Option<Release>, String>;
@@ -23,6 +27,9 @@ type Check = Result<Option<Release>, String>;
 pub(crate) struct State {
     pending: Option<mpsc::Receiver<Check>>,
     result: Option<Check>,
+    #[cfg(target_os = "macos")]
+    task: Option<install::Task>,
+    install_error: Option<String>,
 }
 
 impl State {
@@ -32,6 +39,7 @@ impl State {
         let viewport = ctx.viewport_id();
         let ctx = ctx.clone();
         self.result = None;
+        self.install_error = None;
         self.pending = Some(rx);
         let work = std::thread::Builder::new().name("daozai-update".into()).spawn(move || {
             let _ = tx.send(check(CURRENT));
@@ -56,8 +64,28 @@ impl State {
         self.pending = None;
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn finish_install(&mut self) -> bool {
+        let Some(result) = self.task.as_ref().and_then(install::Task::poll) else { return false };
+        self.task = None;
+        self.install_error = result.err();
+        self.install_error.is_none()
+    }
+
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
         self.poll();
+        #[cfg(target_os = "macos")]
+        if let Some(task) = &self.task {
+            let progress = task.progress();
+            ui.label(if progress < 1. {
+                crate::tr!("正在下载更新…", "Downloading update…")
+            } else {
+                crate::tr!("正在校验签名并准备重启…", "Verifying the signature and preparing to restart…")
+            });
+            ui.add(egui::ProgressBar::new(progress).show_percentage());
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(crate::tr!("版本 {}", "Version {}"; CURRENT)).size(13.));
             ui.label(egui::RichText::new(crate::tr!("macOS 版", "macOS Edition")).size(12.).weak());
@@ -75,17 +103,35 @@ impl State {
             Some(Ok(Some(release))) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(crate::tr!("发现新版本 {}", "New version {}"; release.tag));
-                    if let Some(url) = &release.dmg {
-                        ui.hyperlink_to(crate::tr!("下载 Mac 版 DMG", "Download Mac DMG"), url);
+                    #[cfg(target_os = "macos")]
+                    if let Some(pkg) = &release.package {
+                        if ui.button(crate::tr!("更新并重启", "Update and restart")).clicked() {
+                            self.install_error = None;
+                            match install::Task::start(ui.ctx(), pkg.clone()) {
+                                Ok(task) => self.task = Some(task),
+                                Err(error) => self.install_error = Some(error),
+                            }
+                        }
                     }
                     ui.hyperlink_to(crate::tr!("查看发布页", "View release"), format!("{REPOSITORY}/releases/tag/{}", release.tag));
                 });
-                let hint = if release.dmg.is_some() {
-                    crate::tr!("下载后从菜单栏退出岛仔，打开 DMG 并替换「应用程序」中的岛仔。", "Quit Daozai from the menu bar, open the DMG, and replace the app in Applications.")
+                #[cfg(target_os = "macos")]
+                let automatic = release.package.is_some();
+                #[cfg(not(target_os = "macos"))]
+                let automatic = false;
+                if let Some(error) = &self.install_error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                if automatic && self.install_error.is_none() {
+                    ui.small(crate::tr!("下载并验证通过后，岛仔会在原位置安装并重启，保留本机数据。", "After verification, Daozai will update in place and restart. Your data is preserved."));
+                } else if let Some(url) = &release.dmg {
+                    if !automatic {
+                        ui.small(crate::tr!("此版本缺少有效的更新签名，无法在应用内安装。", "This release has no valid update signature. In-app installation is unavailable."));
+                    }
+                    ui.hyperlink_to(crate::tr!("手动下载 Mac 版 DMG", "Download DMG manually"), url);
                 } else {
-                    crate::tr!("该版本尚无适用的 Mac 安装包，请查看发布页。", "No compatible Mac installer was found. Check the release page.")
-                };
-                ui.label(egui::RichText::new(hint).small().weak());
+                    ui.small(crate::tr!("该版本尚无适用的 Mac 安装包，请查看发布页。", "No compatible Mac installer was found. Check the release page."));
+                }
             }
             Some(Err(error)) => {
                 ui.horizontal_wrapped(|ui| {
@@ -128,16 +174,21 @@ fn release_info(value: &serde_json::Value, current: &str) -> Check {
         other => other,
     };
     // 只提供本仓库、同一标签下适配本机的 DMG。绝不直接打开响应中的任意链接。
-    let dmg = [arch, "universal"].into_iter().find_map(|cpu| {
+    let selected = [arch, "universal"].into_iter().find_map(|cpu| {
         let name = format!("Daozai-{version}-macos-{cpu}.dmg");
         let url = format!("{REPOSITORY}/releases/download/{tag}/{name}");
-        value["assets"].as_array()?.iter().any(|asset| {
+        value["assets"].as_array()?.iter().find(|asset| {
             asset["name"] == name && asset["state"] == "uploaded"
                 && asset["size"].as_u64().is_some_and(|n| n > 0)
                 && asset["browser_download_url"] == url
-        }).then_some(url)
+        }).map(|asset| (asset, name, url))
     });
-    Ok(Some(Release { tag, dmg }))
+    #[cfg(target_os = "macos")]
+    let package = selected.as_ref().and_then(|(asset,name,url)| {
+        install::Package::verified(name,version,url,asset,value["body"].as_str()?)
+    });
+    let dmg = selected.map(|(_,_,url)|url);
+    Ok(Some(Release { tag, dmg, #[cfg(target_os = "macos")] package }))
 }
 
 fn version(value: &str) -> Option<[u64; 3]> {
@@ -189,7 +240,7 @@ fn https_proxy(settings: &str) -> Option<String> {
     Some(format!("http://{host}:{port}"))
 }
 
-fn macos_proxy() -> Option<String> {
+pub(crate) fn macos_proxy() -> Option<String> {
     let output = std::process::Command::new("/usr/sbin/scutil").arg("--proxy").output().ok()?;
     if !output.status.success() { return None; }
     https_proxy(std::str::from_utf8(&output.stdout).ok()?)
@@ -334,7 +385,7 @@ mod tests {
         ]);
         assert_eq!(release_info(&value, "0.6.77").unwrap().unwrap().dmg, None);
         value["assets"][1]["browser_download_url"] = direct.clone().into();
-        assert_eq!(release_info(&value, "0.6.77").unwrap(), Some(Release {tag:"v0.6.78".into(),dmg:Some(direct)}));
+        assert_eq!(release_info(&value, "0.6.77").unwrap(), Some(Release {tag:"v0.6.78".into(),dmg:Some(direct), #[cfg(target_os = "macos")] package:None}));
         assert_eq!(release_info(&value, "0.6.78").unwrap(), None);
         assert_eq!(release_info(&value, "0.6.79").unwrap(), None);
         value["tag_name"] = "v0.6.79".into();
@@ -369,9 +420,11 @@ mod tests {
     #[test]
     #[ignore = "发布后通过公开 GitHub API 验证本仓库最新版与 Mac 安装包"]
     fn live_update_check() {
-        let release = check("0.6.78").unwrap().expect("missing stable upgrade for v0.6.78");
+        let release = check("0.6.79").unwrap().expect("missing stable upgrade for v0.6.79");
         assert!(release.dmg.is_some(), "missing DMG for {}", release.tag);
         assert!(version(&release.tag) >= version(CURRENT));
+        #[cfg(target_os = "macos")]
+        assert!(release.package.is_some(), "no valid update signature");
         println!("{} {}", release.tag, release.dmg.unwrap());
     }
 }

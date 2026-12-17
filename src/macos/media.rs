@@ -1,4 +1,5 @@
-//! 通过应用的 bundle ID 查询正在运行的音乐与 Spotify，避免依赖系统显示语言。
+//! 音乐与 Spotify 使用原生脚本。网易云等客户端从系统正在播放会话获取时间轴。
+mod remote;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
@@ -10,6 +11,7 @@ pub struct Raw {
     pub album: String,
     pub source: &'static str,
     pub playing: bool,
+    pub song_id: Option<u64>,
     pub position: f64,
     pub duration: f64,
     pub volume: Option<(u32, bool)>,
@@ -29,6 +31,10 @@ fn bundle_id(source: &str) -> Option<&'static str> {
 
 fn running(source: &str) -> bool {
     let Some(id) = bundle_id(source) else { return false };
+    running_id(id)
+}
+
+fn running_id(id: &str) -> bool {
     autoreleasepool(|_| {
         let id = NSString::from_str(id);
         // SAFETY: NSRunningApplication 的只读查询可在后台线程调用。
@@ -37,7 +43,8 @@ fn running(source: &str) -> bool {
 }
 
 pub fn now_playing() -> Option<Raw> {
-    select_player(|source| running(source).then(|| query_player(source)).flatten())
+    let native = select_player(|source| running(source).then(|| query_player(source)).flatten());
+    remote::current(native)
 }
 
 fn select_player(mut query: impl FnMut(&'static str) -> Option<Raw>) -> Option<Raw> {
@@ -116,7 +123,7 @@ fn parse_player(source: &'static str, text: &str) -> Option<Raw> {
         (v, muted)
     });
     Some(Raw { title: title.into(), artist: artist.into(), album: album.into(),
-        source, playing, position, duration, volume })
+        source, playing, position, duration, volume, song_id:None })
 }
 
 /// 仅音乐应用提供本地封面。AppleScript 的路径通过参数传递。
@@ -155,13 +162,14 @@ end run"#;
     bytes
 }
 
-pub fn toggle(source: &str) -> bool { player_script(source, "playpause").is_some() }
-pub fn next(source: &str) -> bool { player_script(source, "next track").is_some() }
-pub fn previous(source: &str) -> bool { player_script(source, "previous track").is_some() }
+pub fn toggle(source: &str) -> bool { player_script(source, "playpause").is_some() || remote::command(source,"send","2") }
+pub fn next(source: &str) -> bool { player_script(source, "next track").is_some() || remote::command(source,"send","4") }
+pub fn previous(source: &str) -> bool { player_script(source, "previous track").is_some() || remote::command(source,"send","5") }
 
 pub fn seek(source: &str, seconds: f64) -> bool {
     seconds.is_finite() && seconds >= 0.0 &&
-        player_script(source, &format!("set player position to {seconds}")).is_some()
+        (player_script(source, &format!("set player position to {seconds}")).is_some()
+        || remote::command(source,"seek",&format!("{:.0}",seconds*1_000_000.)))
 }
 
 // Spotify 没有独立的静音属性。只恢复用户在岛仔内主动静音前的音量。

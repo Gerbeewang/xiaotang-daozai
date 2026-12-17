@@ -2339,7 +2339,7 @@ impl App {
         if self.task_calendar.form.open && (!self.settings_open || self.settings_tab != 4 || !self.module_on(crate::app::TODO_PAGE)) {
             self.close_task_calendar_form();
         }
-        if !self.module_on(crate::app::QUOTA_PAGE)&&self.quota.connect_open {self.quota_close_connection();}
+        if self.quota.connect_open && (!self.module_on(crate::app::QUOTA_PAGE)||!self.settings_open||self.settings_tab!=11) {self.quota_close_connection();}
         if !self.settings_open{
             if self.window_layout().close(){release_support_images(ctx);}
             self.weather_source.close();

@@ -2,37 +2,86 @@
 use super::{plans::{self,PlanProvider},relay::{self,Kind},Account,Config,Provider,Snapshot};
 use std::{path::PathBuf,sync::mpsc};
 
+#[path="quota_vault.rs"]
+mod vault;
+
 #[derive(serde::Serialize,serde::Deserialize)]
 struct NewApiUserToken {access_token:String,user_id:String}
 pub fn new_api_user_id(account:&Account)->Option<String>{
     if account.provider!=Provider::NewApi{return None;}
-    let stored=load(account.slot.as_deref()?).ok()?;
+    let stored=vault::load(account).ok()?;
     serde_json::from_str::<NewApiUserToken>(&stored).ok().map(|c|c.user_id)
 }
 pub fn custom_credentials(account:&Account)->Option<relay::script::Credential>{
     if account.provider!=Provider::RelayCustom{return None;}
-    serde_json::from_str(&load(account.slot.as_deref()?).ok()?).ok()
-}
-fn script_path(slot:&str)->Result<PathBuf,String>{
-    let id=slot.strip_prefix("script-").filter(|s|s.len()==48&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("查询脚本凭据引用无效")?;
-    Ok(crate::model::config_dir().join("credentials").join(format!("relay-script-{id}.bin")))
+    let mut credential:relay::script::Credential=serde_json::from_str(&vault::load(account).ok()?).ok()?;
+    // 编辑时允许修改站点和脚本，只回填模板及用户 ID。
+    credential.api_key.clear();
+    credential.access_token.clear();
+    Some(credential)
 }
 
 fn endpoint(provider:Provider,source:&str)->Result<String,String>{
+    if provider==Provider::RelayUrl{return relay::balance_url(source);}
     if provider.relay(){return relay::site_url(source,provider==Provider::RelayCustom);}
     match provider {
-        Provider::OpenCodeGo=>Ok(String::new()),
-        Provider::MiniMax|Provider::Glm=>match source {""|"cn"=>Ok("cn".into()),"global"=>Ok("global".into()),_=>Err("请选择中国区或国际区，密钥不会自动跨区重试".into())},
+        Provider::DeepSeek|Provider::Vercel|Provider::Ai302|Provider::OpenCodeGo=>Ok(String::new()),
+        Provider::OpenRouter=>match source {""|"key"=>Ok("key".into()),"account"=>Ok("account".into()),_=>Err("请选择 OpenRouter 密钥类型".into())},
+        Provider::Moonshot|Provider::MiniMax|Provider::Glm=>match source {""|"cn"=>Ok("cn".into()),"global"=>Ok("global".into()),_=>Err("请选择中国区或国际区，密钥不会自动跨区重试".into())},
         _=>Err("该服务不使用此连接方式".into())
     }
 }
+fn plan(provider:Provider,source:&str)->Option<PlanProvider>{
+    Some(match provider {
+        Provider::OpenCodeGo=>PlanProvider::OpenCodeGo,
+        Provider::MiniMax=>if source=="global"{PlanProvider::MiniMaxGlobal}else{PlanProvider::MiniMaxChina},
+        Provider::Glm=>if source=="global"{PlanProvider::GlmGlobal}else{PlanProvider::GlmChina},
+        _=>return None,
+    })
+}
+
+pub fn preset_url(provider:Provider,source:&str)->Option<&'static str>{
+    super::balances::endpoint(provider,source).or_else(||plan(provider,source).map(|p|p.endpoint()))
+}
+
+// 地址和备注会写入明文配置，站点返回的单位和名称还会进入额度缓存。
+// 在首次联网前检查用户输入，在每次刷新后检查服务端是否回显了凭据。
+fn protect_secret(provider:Provider,key:&str,source:&str,alias:&str,snapshot:Option<&Snapshot>)->Result<(),String>{
+    let check=|secret:&str| {
+        let secret=secret.trim();
+        if secret.is_empty(){return Ok(());}
+        if alias.contains(secret)||source.contains(secret){
+            return Err("请勿把密钥写入站点地址或账号备注".into());
+        }
+        if let Some(q)=snapshot.and_then(|s|s.relay.as_ref()){
+            if q.amounts.iter().any(|a|a.label.contains(secret)||a.unit.contains(secret)){
+                return Err("余额接口返回了密钥，已拒绝显示和保存结果".into());
+            }
+        }
+        Ok(())
+    };
+    match provider{
+        Provider::RelayCustom=>{
+            let c:relay::script::Credential=serde_json::from_str(key).map_err(|_|"查询脚本凭据无效")?;
+            check(&c.api_key)?;
+            check(&c.access_token)
+        }
+        Provider::NewApi if key.starts_with('{')=>{
+            let c:NewApiUserToken=serde_json::from_str(key).map_err(|_|"用户 Token 凭据无效")?;
+            check(&c.access_token)
+        }
+        _=>check(key)
+    }
+}
+
 fn request(agent:&ureq::Agent,provider:Provider,source:&str,key:&str,cancel:Option<&std::sync::atomic::AtomicBool>)->Result<Snapshot,(String,u64)>{
     if cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire)){return Err(("已取消连接".into(),0));}
     let source=endpoint(provider,source).map_err(|e|(e,0))?;
+    if let Some(p)=plan(provider,&source){return plans::request(agent,p,key);}
     match provider {
-        Provider::OpenCodeGo=>plans::request(agent,PlanProvider::OpenCodeGo,key),
-        Provider::MiniMax=>plans::request(agent,if source=="global"{PlanProvider::MiniMaxGlobal}else{PlanProvider::MiniMaxChina},key),
-        Provider::Glm=>plans::request(agent,if source=="global"{PlanProvider::GlmGlobal}else{PlanProvider::GlmChina},key),
+        Provider::DeepSeek|Provider::Moonshot|Provider::OpenRouter|Provider::Vercel|Provider::Ai302=>
+            super::balances::request(agent,provider,&source,key),
+        Provider::RelayUrl=>relay::request_balance_url(agent,&source,key,||cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire))),
         Provider::RelayCustom=>{
             let c:relay::script::Credential=serde_json::from_str(key).map_err(|_|("查询脚本凭据无效，请重新连接".into(),0))?;
             relay::script::request(agent,&source,&c,||cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire)))
@@ -44,12 +93,6 @@ fn request(agent:&ureq::Agent,provider:Provider,source:&str,key:&str,cancel:Opti
         Provider::NewApi|Provider::OneApi|Provider::Sub2Api|Provider::RelayGeneral=>relay::request_cancellable(agent,match provider{Provider::NewApi=>Kind::NewApi,Provider::OneApi=>Kind::OneApi,Provider::RelayGeneral=>Kind::General,_=>Kind::Sub2Api},&source,key,||cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire))),
         _=>Err(("不支持的 API 服务".into(),0))
     }
-}
-fn save(_slot:&str,_key:&str)->Result<(),String>{Err("当前系统不支持安全保存 API Key，未添加账号".into())}
-fn load(_slot:&str)->Result<String,String>{Err("当前系统不支持读取 API Key".into())}
-fn delete_slot(slot:&str)->Result<(),String>{
-    if slot.starts_with("script-"){return match std::fs::remove_file(script_path(slot)?){Ok(())=>Ok(()),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),Err(_)=>Err("查询脚本凭据清理未完成".into())};}
-    Err("当前版本不支持清理旧版凭据".into())
 }
 fn journal_path()->PathBuf{crate::model::config_dir().join("ai-quota-vault-cleanup.json")}
 fn journal_read()->Result<Vec<String>,String>{
@@ -67,6 +110,7 @@ fn journal_save(slots:&[String])->Result<(),String>{
 // Journal only opaque references BEFORE modifying vault/config, so every failure
 // leaves enough information to retry without storing any secret outside the vault.
 pub fn queue_cleanup(slot:&str)->Result<(),String>{
+    if !vault::valid_slot(slot){return Ok(());}
     let mut slots=journal_read()?;if !slots.iter().any(|s|s==slot){slots.push(slot.into());journal_save(&slots)?;}Ok(())
 }
 fn retained_cleanup(slots:Vec<String>,active:&[&str],mut delete:impl FnMut(&str)->Result<(),String>)->Vec<String>{
@@ -90,12 +134,14 @@ pub fn cleanup_pending(config:&Config)->Result<(),String>{
     let persisted=persisted_active_slots(&value)?;
     let mut active:Vec<_>=config.accounts.iter().filter(|a|a.provider.api_key()).filter_map(|a|a.slot.as_deref()).collect();
     active.extend(persisted.iter().map(String::as_str));
-    let retained=retained_cleanup(slots,&active,delete_slot);journal_save(&retained)?;
+    let retained=retained_cleanup(slots,&active,vault::delete);journal_save(&retained)?;
     if retained.is_empty(){Ok(())}else{Err("账号配置已保留，部分旧凭据尚未清理；下次启动会重试".into())}
 }
 pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
-    let slot=account.slot.as_deref().ok_or(("请连接 API Key".into(),0))?;
-    request(agent,account.provider,&account.source.to_string_lossy(),&load(slot).map_err(|e|(e,0))?,None)
+    let key=vault::load(account).map_err(|e|(e,0))?;
+    let snapshot=request(agent,account.provider,&account.source.to_string_lossy(),&key,None)?;
+    protect_secret(account.provider,&key,"","",Some(&snapshot)).map_err(|e|(e,0))?;
+    Ok(snapshot)
 }
 
 // Validation never persists a credential. Closing the dialog drops this result and
@@ -103,6 +149,9 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
 pub struct Validated {provider:Provider,source:String,alias:String,key:String,snapshot:Snapshot}
 pub struct Connected {pub provider:Provider,pub source:String,pub alias:String,pub slot:String,pub snapshot:Snapshot}
 impl Validated {
+    /// 单次查询在此消耗验证结果，既不创建凭据，也不写账号与缓存。
+    pub fn into_snapshot(self)->Snapshot { self.snapshot }
+
     pub fn finish(self)->Result<Connected,String>{
         // A random reference prevents config files exposing a reusable key fingerprint.
         use ring::rand::SecureRandom;
@@ -110,7 +159,14 @@ impl Validated {
         let slot=bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
         let slot=if self.provider==Provider::RelayCustom{format!("script-{slot}")}else{slot};
         queue_cleanup(&slot)?;
-        save(&slot,&self.key)?;
+        if let Err(error)=vault::save(&slot,self.provider,&self.source,&self.key){
+            // 首次添加失败时可能还没有配置文件，直接撤销本次凭据的待清理标记。
+            if let Ok(mut slots)=journal_read(){
+                slots.retain(|s|s!=&slot);
+                let _=journal_save(&slots);
+            }
+            return Err(error);
+        }
         Ok(Connected{provider:self.provider,source:self.source,alias:self.alias,slot,snapshot:self.snapshot})
     }
 }
@@ -120,6 +176,12 @@ impl Drop for ValidationSlot{fn drop(&mut self){VALIDATING.store(false,std::sync
 pub struct Connect {rx:mpsc::Receiver<Result<Validated,String>>,cancel:std::sync::Arc<std::sync::atomic::AtomicBool>,deadline:Option<std::time::Instant>}
 impl Drop for Connect{fn drop(&mut self){self.cancel.store(true,std::sync::atomic::Ordering::Release);}}
 impl Connect {
+    #[cfg(test)]
+    pub(crate) fn ready_test(snapshot:Snapshot)->Self{
+        let(tx,rx)=mpsc::channel();
+        tx.send(Ok(Validated{provider:Provider::DeepSeek,source:String::new(),alias:"DeepSeek".into(),key:"fixture-only".into(),snapshot})).ok().unwrap();
+        Self{rx,cancel:Default::default(),deadline:None}
+    }
     #[cfg(test)]
     pub(crate) fn pending_test()->(Self,std::sync::Arc<std::sync::atomic::AtomicBool>){
         let (_tx,rx)=mpsc::channel();let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -144,21 +206,27 @@ impl Connect {
         if VALIDATING.compare_exchange(false,true,std::sync::atomic::Ordering::AcqRel,std::sync::atomic::Ordering::Acquire).is_err(){let _=tx.send(Err("上次验证仍在结束，请稍后重试".into()));return Self{rx,cancel,deadline};}
         std::thread::spawn(move||{let _slot=ValidationSlot;
             let result=(||{
-                let source=endpoint(provider,&source)?;
                 let key=key.trim();if !(provider==Provider::RelayCustom||(provider==Provider::NewApi&&!automatic&&key.starts_with('{')))&&(key.is_empty()||key.len()>8192||key.chars().any(char::is_whitespace)||key.chars().any(char::is_control)){return Err("请输入有效的 API Key".into());}
+                protect_secret(provider,key,&source,&alias,None)?;
+                let source=endpoint(provider,&source)?;
                 let (provider,snapshot)=if automatic{
                     let (kind,snapshot)=relay::detect_cancellable(super::http_agent_with_connect_timeout,&source,key,||worker_cancel.load(std::sync::atomic::Ordering::Acquire)).map_err(|e|e.0)?;
                     (match kind{Kind::NewApi=>Provider::NewApi,Kind::OneApi=>Provider::OneApi,Kind::Sub2Api=>Provider::Sub2Api,Kind::General=>Provider::RelayGeneral},snapshot)
                 }else{(provider,request(&super::http_agent(),provider,&source,key,Some(&worker_cancel)).map_err(|e|e.0)?)};
                 if worker_cancel.load(std::sync::atomic::Ordering::Acquire){return Err("已取消连接".into());}
-                let alias=if alias.trim().is_empty(){if automatic{url::Url::parse(&source).ok().and_then(|u|u.host_str().map(str::to_owned)).unwrap_or_else(||"中转站".into())}else{provider.name().into()}}else{alias.trim().to_owned()};
+                let alias=if alias.trim().is_empty(){if provider.relay(){url::Url::parse(&source).ok().and_then(|u|u.host_str().map(str::to_owned)).unwrap_or_else(||"中转站".into())}else{provider.name().into()}}else{alias.trim().to_owned()};
+                protect_secret(provider,key,&source,&alias,Some(&snapshot))?;
                 Ok(Validated{provider,source,alias,key:key.into(),snapshot})
             })();let _=tx.send(result);
         });Self{rx,cancel,deadline}
     }
     pub fn poll(&self)->Option<Result<Validated,String>>{
         if self.deadline.is_some_and(|d|std::time::Instant::now()>=d){self.cancel.store(true,std::sync::atomic::Ordering::Release);return Some(Err("自动识别超时，请稍后重试或在高级设置中手动选择".into()));}
-        self.rx.try_recv().ok()
+        match self.rx.try_recv() {
+            Ok(result)=>Some(result),
+            Err(mpsc::TryRecvError::Empty)=>None,
+            Err(mpsc::TryRecvError::Disconnected)=>Some(Err("额度查询意外中断，请重试".into())),
+        }
     }
 }
 impl Config {
@@ -170,7 +238,7 @@ impl Config {
                 if let Some(slot)=&a.slot{queue_cleanup(slot)?;}
             }
             a.provider=connected.provider;a.source=PathBuf::from(&connected.source);a.slot=Some(connected.slot.clone());a.alias=connected.alias.clone();
-            if !legacy_zcode{a.enabled=true;self.selected=id.into();}
+            if !legacy_zcode && a.enabled{self.selected=id.into();}
             return Ok(id.into());
         }
         let id=format!("api-{}",connected.slot);self.selected=id.clone();
@@ -218,6 +286,21 @@ impl Config {
         assert!(snapshot.windows.is_empty());let q=snapshot.relay.unwrap();
         assert_eq!(q.compact(),"1.1 USD");assert_eq!(q.primary().unwrap().used,Some(2.0));
         assert_eq!(*calls.lock().unwrap(),["https://relay.example/tenant/api/user/self","https://relay.example/tenant/api/status"]);
+    }
+    #[test]
+    fn addresses_notes_and_returned_fields_cannot_store_the_credential(){
+        let token="fixture-test-token";
+        let base=format!("https://relay.example/{token}/v1");
+        let user=serde_json::json!({"access_token":token,"user_id":"42"}).to_string();
+        let script=serde_json::json!({"api_key":"standalone-test-key","access_token":token,"script":"example","user_id":""}).to_string();
+        let reflection=relay::script::parse_result(&serde_json::json!({"remaining":5,"planName":token}),"test").unwrap();
+        for (provider,key) in [(Provider::RelayUrl,token),(Provider::NewApi,user.as_str()),(Provider::RelayCustom,script.as_str())] {
+            assert!(!protect_secret(provider,key,&base,"",None).unwrap_err().contains(token));
+            assert!(protect_secret(provider,key,"","work",Some(&reflection)).is_err());
+            assert!(protect_secret(provider,key,"https://relay.example/v1","work",None).is_ok());
+        }
+        assert!(protect_secret(Provider::DeepSeek,token,"",token,None).is_err());
+        assert!(protect_secret(Provider::RelayCustom,&script,"","standalone-test-key",None).is_err());
     }
     #[test]
     fn only_custom_scripts_accept_local_http(){

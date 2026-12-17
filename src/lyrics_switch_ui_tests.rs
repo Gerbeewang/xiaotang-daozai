@@ -209,3 +209,31 @@ fn composable_lyrics_style_draws_timed_segments_and_independent_static_surface()
     h.frame(vec![]);
     assert!(!static_appearance(&h));
 }
+
+#[test]
+fn island_lyrics_follow_remote_players_pause_seek_and_switch() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    lyrics_on(&mut h);
+    let (release, _) = busy(&mut h);
+    for source in ["cloudmusic", "QQMusic", "com.apple.Music", "Spotify", "KuGouMusic", "TIDAL", "foobar2000"] {
+        let track = song(source,source,"测试歌手",130.);
+        showing(&mut h,&track,"[00:02.00]第一句\n[00:12.00]第二句\n[00:20.00]第三句");
+        let current = |h:&H| h.app.island_lyric().map(|x|x.0);
+        assert_eq!(current(&h),Some(0),"{source}");
+        h.media.position=13.;
+        h.frame(vec![]);
+        assert_eq!(current(&h),Some(1),"{source}");
+        h.media.playing=false;
+        h.frame(vec![]);
+        assert_eq!(current(&h),None,"{source}");
+        h.media.playing=true;
+        h.media.position=25.;
+        h.frame(vec![]);
+        assert_eq!(current(&h),Some(2),"{source}");
+        h.media.title="下一首歌".into();
+        h.frame(vec![]);
+        assert_eq!(current(&h),None,"{source}");
+    }
+    finish(&mut h,release);
+}

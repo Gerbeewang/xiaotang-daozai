@@ -377,6 +377,10 @@ impl eframe::App for Shell {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.app.finish_install() {
+            self.app.save_window_before_exit();
+            std::process::exit(0);
+        }
         daozai::resources::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let frame_start = Instant::now();
         if self.resource_at.ready(Duration::from_secs(30)) {
@@ -738,6 +742,11 @@ impl eframe::App for Shell {
                     } else {
                         self.app.say(daozai::tr!("请稍后再刷新", "Try refreshing again shortly"));
                     }
+                }
+                Cmd::QuotaVerified => {
+                    // 刚从余额接口获得了实时快照，无需再次请求所有账号。
+                    self.quota_sig = Some(quota_sig(self.app.quota_active(), self.app.quota_config()));
+                    self.quota_at = PollClock::now();
                 }
                 Cmd::QuotaConnected => {
                     self.quota_sig = None;

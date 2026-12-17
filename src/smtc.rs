@@ -33,7 +33,7 @@ impl NowPlaying {
     pub fn kind(&self)->MediaKind {
         if self.title.trim().is_empty(){return MediaKind::Unknown;}
         if self.playback_type==MediaKind::Video {return MediaKind::Video;}
-        if self.playback_type == MediaKind::Music && matches!(self.source.as_str(), "com.apple.Music" | "Spotify") { return MediaKind::Music; }
+        if self.playback_type == MediaKind::Music && matches!(self.source.as_str(), "com.apple.Music" | "Spotify" | "cloudmusic" | "QQMusic" | "KuGouMusic" | "TIDAL" | "foobar2000") { return MediaKind::Music; }
         // 部分浏览器把所有媒体都上报为音乐，补充识别明确的视频页面标题。
         let title=self.title.trim().to_lowercase();
         if [" - 抖音"," - youtube","_哔哩哔哩_bilibili"," - 哔哩哔哩"].iter().any(|suffix|title.ends_with(suffix)) {
@@ -149,7 +149,7 @@ fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     None
 }
 
-/// macOS：用 AppleScript 读 Music / Spotify，再按歌名取封面。
+/// macOS：读取播放器时间轴，Apple Music 的封面异步加载。
 #[cfg(target_os = "macos")]
 fn query(artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     let raw=crate::macos::media::now_playing()?;
@@ -167,7 +167,7 @@ fn query(artwork:&mut ArtworkCache) -> Option<NowPlaying> {
         artist: raw.artist,
         album: raw.album,
         source: raw.source.to_string(),
-        song_id: None,
+        song_id: raw.song_id,
         playing: raw.playing,
         position: raw.position,
         sampled_at,

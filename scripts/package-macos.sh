@@ -99,8 +99,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# 本机签名：没有开发者证书时用 ad-hoc 签名，足够在本机运行。
-codesign --force --deep --sign - "$app"
+bash scripts/build-media.sh "$app/Contents"
+# 发布包复用专用身份，开发者本机构建默认使用临时签名。
+bash scripts/sign-macos.sh "$app"
 codesign --verify --deep --strict "$app"
 
 echo "==> 生成 .dmg"

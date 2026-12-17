@@ -237,6 +237,7 @@ pub enum Cmd {
     DragText(String),
     QuotaRefresh,
     QuotaConnected,
+    QuotaVerified,
     QuotaChooseFile,
     /// 把系统主音量设为 0..100（v0.5.4 音量条）。
     SetVolume(u32),
@@ -2033,6 +2034,10 @@ impl App {
         self.settings_window.lock().unwrap_or_else(|e|e.into_inner())
     }
 
+    // 即使下载途中关闭设置，也由主窗口接收结果。
+    #[cfg(target_os = "macos")]
+    pub fn finish_install(&mut self) -> bool { self.updates.finish_install() }
+
     pub fn save_window_before_exit(&self){self.window_layout().close();}
 
     pub fn active_mouse_passthrough_key(&self) -> Option<crate::model::MousePassthroughKey> {
@@ -2082,8 +2087,8 @@ impl App {
     /// 收信线程是否应运行：邮箱模块开启且打开了「新邮件提醒」。
     pub fn mail_active(&self)->bool {self.module_on(MAIL_PAGE) && self.settings.mail_enabled}
     /// 剪贴板监听是否应运行：置物架模块开启且打开了「记录剪贴板」。
-    // 添加邮箱时用户可能从网页复制授权码，暂停剪贴板历史。
-    pub fn clipboard_active(&self)->bool {self.module_on(SHELF_PAGE) && self.settings.clipboard_history && !self.mail.form.open}
+    // 添加邮箱或 AI 账号时暂停剪贴板历史，避免记录授权码或 API Key。
+    pub fn clipboard_active(&self)->bool {self.module_on(SHELF_PAGE) && self.settings.clipboard_history && !self.mail.form.open && !self.quota.connect_open}
     /// 额度查询是否应运行：AI 额度模块开启且打开了「开启 AI 额度」。
     pub fn quota_active(&self)->bool {self.module_on(QUOTA_PAGE) && self.quota.config.enabled}
     /// 旧版设置页里「新邮件提醒」「开启 AI 额度」与页面管理的模块开关是两层开关。

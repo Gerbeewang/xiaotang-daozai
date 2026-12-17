@@ -94,8 +94,18 @@ fn number(n:f64)->String {
 pub fn validate_base_url(raw:&str)->Result<String,String> {site_url(raw,false)}
 
 pub(super) fn site_url(raw:&str,allow_loopback_http:bool)->Result<String,String> {
+    Ok(checked_url(raw,allow_loopback_http)?.as_str().trim_end_matches('/').to_owned())
+}
+
+/// 完整接口保留末尾斜杠。有些服务在缺少斜杠时会返回重定向，不能携带密钥跟随。
+pub fn balance_url(raw:&str)->Result<String,String>{
+    Ok(checked_url(raw,false)?.into())
+}
+
+fn checked_url(raw:&str,allow_loopback_http:bool)->Result<url::Url,String> {
     let raw=raw.trim();
-    if raw.is_empty() || raw.chars().any(char::is_whitespace) || raw.contains('\\') { return Err("请输入有效的站点地址".into()); }
+    let authority=raw.split_once("://").and_then(|(_,tail)|tail.split('/').next()).unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || raw.chars().any(|c|c.is_whitespace()||c.is_control()) || raw.contains('\\') { return Err("请输入有效的站点地址".into()); }
     let url=url::Url::parse(raw).map_err(|_|"请输入完整的站点地址")?;
     let local_http=allow_loopback_http && url.scheme()=="http" && !script::loopback_ips(&url).is_empty();
     if url.scheme()!="https" && !local_http {
@@ -104,10 +114,9 @@ pub(super) fn site_url(raw:&str,allow_loopback_http:bool)->Result<String,String>
     if url.host().is_none() || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
         return Err("站点地址需要有效主机，且不能包含账号、查询参数或片段".into());
     }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
+    Ok(url)
 }
-/// Preserve the user's exact deployment path; never guess whether /v1 is a
-/// tenant prefix or an API suffix. The UI asks for the site root, not API base.
+/// 保存原始部署路径。仅在拼接已知模板时处理末尾的 API 版本号。
 pub fn normalize_base_url(raw:&str)->Result<String,String>{validate_base_url(raw)}
 
 fn numeric(v:&Value)->Option<f64> { v.as_f64().filter(|n|n.is_finite()) }
@@ -250,14 +259,74 @@ pub fn parse_sub2api(v:&Value)->Result<Snapshot,String> {
     Ok(snapshot(Kind::Sub2Api,amounts,expires,windows))
 }
 
+// 只有通用余额接口常用十进制字符串。其他协议保留各自的字段类型约束。
+fn balance_number(value:&Value)->Result<f64,String>{
+    let number=numeric(value).or_else(||{
+        let text=value.as_str()?.trim();
+        if text.len()>64 || !text.trim_start_matches(['-','+']).bytes().all(|b|b.is_ascii_digit()||b==b'.'){return None;}
+        text.parse::<f64>().ok().filter(|n|n.is_finite())
+    });
+    number.ok_or_else(||"站点未返回有效的余额数值".into())
+}
+
+fn has_balance(row:&Value)->bool {
+    ["balance","available_balance","total_balance","balance_infos"].iter().any(|key|row.get(*key).is_some())
+}
+
+fn check_balance_status(row:&Value)->Result<(),String>{
+    let code_ok=match row.get("code"){
+        None|Some(Value::Null)|Some(Value::Bool(true))=>true,
+        Some(Value::String(s))=>matches!(s.as_str(),"0"|"200"|"ok"|"success"|"OK"|"SUCCESS"),
+        Some(v)=>matches!(v.as_u64(),Some(0|200)),
+    };
+    if !code_ok || !row["error"].is_null()
+        || ["success","is_active","isValid"].iter().any(|key|row.get(*key).is_some_and(|v|v!=true))
+    {
+        return Err("站点未返回可用余额，请核对账号与权限".into());
+    }
+    Ok(())
+}
+
 pub fn parse_general(v:&Value)->Result<Snapshot,String>{
-    if v["is_active"]==false||v["success"]==false||v["isValid"]==false||!v["error"].is_null(){return Err("站点未返回可用余额，请核对账号与权限".into());}
-    let remaining=required(v,"balance")?;
-    let unit=v["unit"].as_str().unwrap_or("USD");script::validate_unit(unit)?;
-    Ok(snapshot(Kind::General,vec![amount("账户余额",unit,Some(remaining),None,None,false,Scope::Account)],None,vec![]))
+    check_balance_status(v)?;
+    let row=if has_balance(&v["data"]) {
+        if has_balance(v){return Err("站点返回多组余额，无法确定查询结果".into());}
+        check_balance_status(&v["data"])?;
+        &v["data"]
+    } else {v};
+    let mut amounts=Vec::new();
+    if let Some(infos)=row.get("balance_infos"){
+        // DeepSeek 兼容中转站可能仅提供各币种总额，不返回充值和赠送明细。
+        let rows=infos.as_array().filter(|a|!a.is_empty()&&a.len()<=16).ok_or("余额列表无效")?;
+        for info in rows{
+            let currency=info["currency"].as_str().filter(|s|s.len()==3&&s.bytes().all(|b|b.is_ascii_uppercase())).ok_or("余额币种无效")?;
+            if amounts.iter().any(|a:&Amount|a.unit==currency){return Err("余额币种重复".into());}
+            let remaining=balance_number(&info["total_balance"])?;
+            amounts.push(amount("账户余额",currency,Some(remaining),None,None,false,Scope::Account));
+        }
+        amounts.sort_by_key(|a|a.unit!="CNY");
+    }else{
+        let value=row.get("balance").or_else(||row.get("available_balance")).unwrap_or(&row["total_balance"]);
+        let remaining=balance_number(value)?;
+        let mut unit=None;
+        for field in [row.get("unit"),row.get("currency"),v.get("unit"),v.get("currency")].into_iter().flatten(){
+            let text=field.as_str().ok_or("余额单位无效")?.trim();
+            script::validate_unit(text)?;
+            if unit.is_some_and(|previous:&str|!previous.eq_ignore_ascii_case(text)){return Err("余额单位不一致".into());}
+            unit=Some(text);
+        }
+        // 兼容 CC Switch 的 is_active + balance 格式。未知站点不推测币种。
+        let unit=unit.unwrap_or(if row["is_active"]==true{"USD"}else{"站点单位"});
+        amounts.push(amount("账户余额",unit,Some(remaining),None,None,false,Scope::Account));
+    }
+    Ok(snapshot(Kind::General,amounts,None,vec![]))
 }
 fn endpoint(base:&str,path:&str)->String{
-    let base=if path=="/v1/usage"{base.strip_suffix("/v1").unwrap_or(base)}else{base};format!("{base}{path}")
+    // 用户往往从客户端粘贴模型 API 的 Base URL。只移除最末一段 /v1，
+    // 保留其前的租户目录；探测、手动指定类型和后台刷新均走相同路径。
+    // 单标签主机 https://v1 本身没有路径，不能把主机名当作版本号去掉。
+    let base=base.strip_suffix("/v1").filter(|prefix|prefix.contains("://")).unwrap_or(base);
+    format!("{base}{path}")
 }
 
 fn response_error(status:u16)->(String,u64) {
@@ -296,18 +365,35 @@ fn read_response_result(response:Result<ureq::Response,ureq::Error>)->Result<Val
 }
 fn get(agent:&ureq::Agent,url:&str,key:&str)->Result<Value,(String,u64)>{query(agent,url,key,None).map_err(ProbeError::detail)}
 
+fn checked_key(key:&str)->Result<&str,(String,u64)>{
+    let key=key.trim();
+    if key.is_empty()||key.len()>8192||key.chars().any(|c|c.is_whitespace()||c.is_control()){
+        return Err(("请输入有效的 API Key".into(),0));
+    }
+    Ok(key)
+}
+
+/// 显式提供的完整 URL 只发送一次 GET，不猜测路径、查询脚本或其他协议。
+pub fn request_balance_url(agent:&ureq::Agent,url:&str,key:&str,cancelled:impl Fn()->bool)->Result<Snapshot,(String,u64)>{
+    if cancelled(){return Err(("已取消连接".into(),0));}
+    let url=balance_url(url).map_err(|e|(e,0))?;
+    let value=get(agent,&url,checked_key(key)?)?;
+    if cancelled(){return Err(("已取消连接".into(),0));}
+    parse_general(&value).map_err(|e|(e,60))
+}
+
 pub fn request_new_api_user(agent:&ureq::Agent,base_url:&str,token:&str,user_id:&str,cancelled:impl Fn()->bool)->Result<Snapshot,(String,u64)>{
     if cancelled(){return Err(("已取消连接".into(),0));}
     let base=validate_base_url(base_url).map_err(|e|(e,0))?;let token=token.trim();let user_id=user_id.trim();
     if token.is_empty()||token.len()>8192||token.chars().any(|c|c.is_whitespace()||c.is_control()){return Err(("请输入有效的用户 Access Token".into(),0));}
     let id=user_id.parse::<u64>().ok().filter(|id|*id>0).ok_or(("请输入有效的数字用户 ID".into(),0))?;
-    let value=read_response(agent.get(&format!("{base}/api/user/self")).set("Authorization",&format!("Bearer {token}")).set("New-Api-User",&id.to_string()).set("Accept","application/json")).map_err(|e|{
+    let value=read_response(agent.get(&endpoint(&base,"/api/user/self")).set("Authorization",&format!("Bearer {token}")).set("New-Api-User",&id.to_string()).set("Accept","application/json")).map_err(|e|{
         let (message,wait)=e.detail();if message.contains("401"){("用户认证失败（401），请核对 Access Token 和用户 ID；API Key 无法读取账户余额".into(),wait)}else{(message.replace("API Key","用户 Token"),wait)}
     })?;
     let snapshot=parse_new_api_user(&value,&Value::Null).map_err(|e|(e,60))?;
     if value["data"]["id"].as_u64().is_some_and(|actual|actual!=id){return Err(("站点返回的用户 ID 与填写值不一致，请核对账号".into(),0));}
     if cancelled(){return Err(("已取消连接".into(),0));}
-    let status=read_response(agent.get(&format!("{base}/api/status")).set("Accept","application/json").timeout(PROBE_TIMEOUT)).ok();
+    let status=read_response(agent.get(&endpoint(&base,"/api/status")).set("Accept","application/json").timeout(PROBE_TIMEOUT)).ok();
     if cancelled(){return Err(("已取消连接".into(),0));}
     match status{Some(status)=>parse_new_api_user(&value,&status).map_err(|e|(e,60)),None=>Ok(snapshot)}
 }
@@ -329,7 +415,7 @@ fn detect_with(mut query:impl FnMut(&str,Duration)->Result<Value,ProbeError>,can
     for (kind,path) in [(Kind::General,"/user/balance"),(Kind::NewApi,"/api/usage/token/"),(Kind::Sub2Api,"/v1/usage"),(Kind::OneApi,"/dashboard/billing/subscription")] {
         let Some(value)=next(path)?else{continue;};
         let result=match kind{
-            Kind::General if value.get("balance").is_some()=>parse_general(&value),
+            Kind::General if has_balance(&value)||has_balance(&value["data"])=>parse_general(&value),
             Kind::NewApi if value["data"]["object"]=="token_usage"||value["object"]=="token_usage"=>parse_new_api(&value),
             Kind::Sub2Api if value.get("mode").is_some()||value.get("remaining").is_some()||value.get("quota").is_some()=>parse_sub2api(&value),
             Kind::OneApi if value["object"]=="billing_subscription"=>{
@@ -343,27 +429,26 @@ fn detect_with(mut query:impl FnMut(&str,Duration)->Result<Value,ProbeError>,can
     Err(("暂时无法自动识别额度接口，请核对站点地址或在高级设置中手动选择".into(),60))
 }
 pub fn detect_cancellable(agent:impl Fn(Duration)->ureq::Agent,base_url:&str,key:&str,cancelled:impl Fn()->bool)->Result<(Kind,Snapshot),(String,u64)>{
-    let base=validate_base_url(base_url).map_err(|e|(e,0))?;let key=key.trim();
-    if key.is_empty()||key.len()>8192||key.chars().any(|c|c.is_whitespace()||c.is_control()){return Err(("请输入有效的 API Key".into(),0));}
+    let base=validate_base_url(base_url).map_err(|e|(e,0))?;let key=checked_key(key)?;
     detect_with(|path,timeout|query(&agent(timeout),&endpoint(&base,path),key,Some(timeout)),cancelled,AUTO_TIMEOUT)
 }
 /// 已保存的协议直接查询；刷新和手动指定类型均不自动切换协议。
 pub fn request_cancellable(agent:&ureq::Agent,kind:Kind,base_url:&str,key:&str,cancelled:impl Fn()->bool)->Result<Snapshot,(String,u64)> {
     if cancelled(){return Err(("已取消连接".into(),0));}
     let base=validate_base_url(base_url).map_err(|e|(e,0))?;
-    let key=key.trim();
-    if key.is_empty() || key.len()>8192 || key.chars().any(|c|c.is_whitespace()||c.is_control()) {return Err(("请输入有效的 API Key".into(),0));}
+    let key=checked_key(key)?;
     let result=match kind {
-        Kind::General=>parse_general(&get(agent,&format!("{base}/user/balance"),key)?),
-        Kind::NewApi=>parse_new_api(&get(agent,&format!("{base}/api/usage/token/"),key)?),
+        Kind::General=>parse_general(&get(agent,&endpoint(&base,"/user/balance"),key)?),
+        Kind::NewApi=>parse_new_api(&get(agent,&endpoint(&base,"/api/usage/token/"),key)?),
         Kind::OneApi=>{
-            let subscription=get(agent,&format!("{base}/dashboard/billing/subscription"),key)?;
+            let subscription=get(agent,&endpoint(&base,"/dashboard/billing/subscription"),key)?;
             if cancelled(){return Err(("已取消连接".into(),0));}
-            let usage=get(agent,&format!("{base}/dashboard/billing/usage"),key)?;
+            let usage=get(agent,&endpoint(&base,"/dashboard/billing/usage"),key)?;
             parse_one_api(&subscription,&usage)
         }
         Kind::Sub2Api=>parse_sub2api(&get(agent,&endpoint(&base,"/v1/usage"),key)?),
     };
+    if cancelled(){return Err(("已取消连接".into(),0));}
     result.map_err(|e|(e,60))
 }
 
@@ -374,6 +459,84 @@ mod tests {
     fn cc_switch_general_balance_is_detected_with_an_api_key(){
         let (_,snapshot)=detect_with(|path,_|if path=="/user/balance"{Ok(json!({"is_active":true,"balance":1.1}))}else{Err(unsupported())},||false,AUTO_TIMEOUT).unwrap();
         assert_eq!(snapshot.relay.unwrap().compact(),"1.1 USD");
+    }
+    #[test]
+    fn common_balance_shapes_handle_decimal_strings_and_actual_zero(){
+        for (value,expected) in [
+            (json!({"success":true,"data":{"balance":"0.00","currency":"CNY"}}),"0 CNY"),
+            (json!({"code":200,"unit":"USD","data":{"balance":" -12.5 "}}),"-12.5 USD"),
+            (json!({"code":"0","data":{"available_balance":"0.025","unit":"积分"}}),"0.025 积分"),
+            (json!({"balance":"5.00"}),"5 站点单位"),
+            (json!({"data":{"total_balance":1.15,"currency":"CNY"}}),"1.15 CNY"),
+            (json!({"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"95.5"},{"currency":"CNY","total_balance":"0.02"}]}),"0.02 CNY"),
+            (json!({"data":{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"0"}]}}),"0 USD"),
+        ]{
+            let (kind,snapshot)=detect_with(|path,_|{
+                assert_eq!(path,"/user/balance");Ok(value.clone())
+            },||false,AUTO_TIMEOUT).unwrap();
+            assert_eq!(kind,Kind::General);
+            assert_eq!(snapshot.relay.unwrap().compact(),expected);
+            assert_eq!(parse_general(&value).unwrap().relay.unwrap().compact(),expected);
+        }
+    }
+    #[test]
+    fn invalid_balance_never_defaults_to_zero_or_exposes_server_errors(){
+        for value in [
+            json!({"balance":null}),json!({"balance":"NaN"}),json!({"balance":"1e-1000"}),
+            json!({"balance":"-inf"}),json!({"balance":true}),json!({"data":{"balance":""}}),
+            json!({"code":401,"message":"synthetic-secret","data":{"balance":0}}),
+            json!({"data":{"success":false,"balance":0}}),json!({"is_active":false,"balance":0}),
+            json!({"balance":1,"data":{"balance":2}}),json!({"balance":1,"unit":false}),
+            json!({"currency":"USD","data":{"currency":"CNY","balance":"1"}}),
+            json!({"balance_infos":[]}),json!({"balance_infos":[{"currency":"CNY"}]}),
+            json!({"balance_infos":[{"currency":"USD","total_balance":1},{"currency":"USD","total_balance":2}]}),
+        ]{
+            let error=parse_general(&value).unwrap_err();
+            assert!(!error.contains("synthetic-secret"));
+            let mut calls=0;
+            assert!(detect_with(|_,_|{calls+=1;Ok(value.clone())},||false,AUTO_TIMEOUT).is_err());
+            assert_eq!(calls,1);
+        }
+    }
+    #[test]
+    fn complete_balance_url_is_used_verbatim_without_probing_or_following_redirects(){
+        const URL:&str="https://relay.example:8443/tenant/v1/my/balance/";
+        for status in [200,302,401,404]{
+            let calls=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));let n=calls.clone();
+            let agent=ureq::AgentBuilder::new().redirects(0).middleware(move|r:ureq::Request,_:ureq::MiddlewareNext|{
+                assert_eq!(r.method(),"GET");
+                assert_eq!(r.url(),URL);
+                assert_eq!(r.header("Authorization"),Some("Bearer synthetic-key"));
+                n.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                ureq::Response::new(status,"Test",r#"{"data":{"balance":"12.50","unit":"USD"}}"#)
+            }).build();
+            let result=request_balance_url(&agent,URL,"synthetic-key",||false);
+            if status==200{assert_eq!(result.unwrap().relay.unwrap().compact(),"12.5 USD");}
+            else{assert!(!result.unwrap_err().0.contains("synthetic-key"));}
+            assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed),1);
+        }
+        let agent=ureq::AgentBuilder::new().middleware(|_:ureq::Request,_:ureq::MiddlewareNext|panic!("无效参数不应发送请求")).build();
+        for url in ["http://relay.example","https:relay.example","https:///relay.example","https://user@relay.example","https://relay.example/?key=secret","https://relay.example/#key"]{
+            assert!(request_balance_url(&agent,url,"synthetic-key",||false).is_err());
+        }
+        assert!(request_balance_url(&agent,URL,"bad\nkey",||false).is_err());
+        assert!(request_balance_url(&agent,URL,"synthetic-key",||true).is_err());
+    }
+    #[test]
+    fn manual_template_and_auto_detection_use_same_base_with_or_without_version(){
+        let agent=ureq::AgentBuilder::new().redirects(0).middleware(|r:ureq::Request,_:ureq::MiddlewareNext|{
+            assert_eq!(r.url(),"https://relay.example/tenant/user/balance");
+            assert_eq!(r.header("Authorization"),Some("Bearer synthetic-key"));
+            ureq::Response::new(200,"OK",r#"{"data":{"balance":"8.2","currency":"CNY"}}"#)
+        }).build();
+        for base in ["https://relay.example/tenant","https://relay.example/tenant/v1/"] {
+            let (kind,detected)=detect_cancellable(|_|agent.clone(),base,"synthetic-key",||false).unwrap();
+            let manual=request_cancellable(&agent,kind,base,"synthetic-key",||false).unwrap();
+            assert_eq!(detected.relay.unwrap().compact(),"8.2 CNY");
+            assert_eq!(manual.relay.unwrap().compact(),"8.2 CNY");
+        }
+        assert_eq!(endpoint("https://relay.example/tenant/v1/v1","/api/usage/token/"),"https://relay.example/tenant/v1/api/usage/token/");
+        assert_eq!(endpoint("https://v1","/user/balance"),"https://v1/user/balance");
     }
     #[test]
     fn cc_switch_sub2api_uses_reported_remaining_without_requiring_mode(){
@@ -584,7 +747,7 @@ mod tests {
             }).build()
         },"https://relay.example/tenant/v1","synthetic-prefix-key",||false).unwrap();
         assert_eq!(kind,Kind::Sub2Api);assert_eq!(snapshot.relay.unwrap().compact(),"7 USD");
-        assert_eq!(*calls.lock().unwrap(),["https://relay.example/tenant/v1/user/balance","https://relay.example/tenant/v1/api/usage/token/","https://relay.example/tenant/v1/usage"]);
+        assert_eq!(*calls.lock().unwrap(),["https://relay.example/tenant/user/balance","https://relay.example/tenant/api/usage/token/","https://relay.example/tenant/v1/usage"]);
     }
     #[test] fn new_api_preserves_units_and_expiry_is_not_reset(){
         let s=parse_new_api(&new_fixture()).unwrap();assert_eq!(s.windows[0].remaining,50.0);assert_eq!(s.windows[0].reset,None);

@@ -9169,6 +9169,9 @@ fn settings_theme_follows_system_and_preserves_island_style() {
             h.app.settings_tab=tab;
             // AI 额度的添加账号表单默认收起，点「＋ 添加账号」才展开；展开后再检查表单行对齐。
             h.app.quota.connect_open=tab==11;
+            if tab==11 {
+                h.app.quota.provider=if mode==SettingsTheme::System {crate::quota::Provider::DeepSeek} else {crate::quota::Provider::Codex};
+            }
             // 添加邮箱、添加日历的表单在弹窗里，打开后再检查表单行对齐。
             h.app.mail.form.open=tab==7;
             h.app.calendar.form.open=tab==8;
@@ -9189,7 +9192,8 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                         2=>&[("专注","25 分钟"),("休息","5 分钟")],
                         3=>&[("每日目标","2000 ml"),("每次记录","250 ml"),("提醒间隔","45 分钟"),("提醒时段","9 时")],
                         8=>&[("会议提前","15 分钟")],
-                        11=>&[("服务","Codex"),("备注","例如：个人、工作、备用"),("选择该账号的登录文件","选择…")],
+                        11 if mode==SettingsTheme::System=>&[("服务","DeepSeek"),("备注","选填，如个人、工作"),("Base URL","https://api.deepseek.com"),("API Key","粘贴 API Key")],
+                        11=>&[("服务","Codex"),("备注","选填，如个人、工作"),("选择该账号的登录文件","选择…")],
                         _=>&[],
                     };
                     if matches!(tab, 7 | 8) {
@@ -10389,13 +10393,18 @@ fn relay_icon_picker_saves_only_the_edited_account() {
 #[ignore = "按需导出卡片式 AI 额度设置页"]
 fn quota_cards_settings_gallery(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_DEEPSEEK_PREVIEW_DIR").expect("需指定预览目录"));
-    for (name,width,light,dialog) in [("dark",690.0,false,false),("light",690.0,true,false),("wide",900.0,false,false),("connect",690.0,false,true),("narrow",600.0,false,false)]{
+    for (name,width,light,dialog) in [("dark",690.0,false,false),("light",690.0,true,false),("wide",900.0,false,false),("connect",690.0,false,true),("relay-connect",600.0,false,true),("narrow",600.0,false,false)]{
         let mut h=H::new();h.quota_accounts(2);h.app.quota.config.accounts[0].alias="本机账号".into();h.app.quota.config.accounts[1].alias="桌面版 1".into();
         for (i,remaining) in [54.0,72.0].into_iter().enumerate(){let account_id=h.app.quota.config.accounts[i].id.clone();h.app.quota_event(crate::quota::Event{id:account_id,result:Ok(crate::quota::Snapshot{windows:vec![crate::quota::Window{label:"5 小时".into(),seconds:Some(18000),remaining:remaining+20.0,reset:None,amount:None},crate::quota::Window{label:"本周".into(),seconds:Some(604800),remaining,reset:None,amount:None}],at:chrono::Utc::now().timestamp(),..Default::default()})});}
         let id=h.app.quota.config.connect_deepseek("preview".into(),"DeepSeek".into());h.app.quota_event(crate::quota::Event{id,result:Err("API Key 验证失败，请重新连接账号".into())});
         h.app.quota.connect_open=dialog;h.app.quota.provider=crate::quota::Provider::DeepSeek;
+        if name=="relay-connect"{
+            h.app.quota.provider=crate::quota::Provider::NewApi;
+            h.app.quota.source="https://relay.example/v1".into();
+            h.app.quota.api_key="synthetic-preview-key".into();
+        }
         h.app.settings.settings_theme=if light{crate::settings_theme::SettingsTheme::Light}else{crate::settings_theme::SettingsTheme::Dark};h.app.settings_tab=11;h.app.open_settings();h.ctx.set_embed_viewports(false);
-        let size=egui::vec2(width,650.0);let ppp=1.5;let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();
+        let size=egui::vec2(width,if name=="relay-connect"{480.0}else{650.0});let ppp=1.5;let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();
         egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{let id=viewport.ids.this;let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(ppp),focused:Some(true),..Default::default()})).collect(),focused:true,..Default::default()};*capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));});
         let (w,height)=((size.x*ppp)as u32,(size.y*ppp)as u32);let mut raster=crate::preview_raster::Raster::new(w as usize,height as usize);
         for frame in 0..8{let root=h.ctx.run(egui::RawInput{viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(ppp),..Default::default()})).collect(),..Default::default()},|ctx|h.app.settings_ui(ctx,false));raster.update_textures(&root.textures_delta);let child=output.lock().unwrap().take().unwrap();raster.update_textures(&child.textures_delta);
@@ -12162,6 +12171,71 @@ fn quota_acceptance_trae_cn_template_displays_remaining_credits(){
 }
 
 #[test]
+fn quota_one_time_check_masks_the_key_and_skips_storage(){
+    use crate::quota::{Provider,api::Connect,deepseek};
+    fn draw(h:&mut H,events:Vec<egui::Event>){
+        h.t+=0.2;
+        let screen=Rect::from_min_size(Pos2::ZERO,egui::vec2(600.,480.));
+        let output=h.ctx.run(egui::RawInput{time:Some(h.t),screen_rect:Some(screen),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|h.app.quota_settings(ui));
+        });
+        h.shapes=output.shapes;
+    }
+    fn visible(h:&H,text:&str)->Pos2{
+        h.shapes.iter().find_map(|s|match &s.shape{
+            egui::Shape::Text(t) if t.galley.text()==text && s.clip_rect.contains(t.visual_bounding_rect().center())=>Some(t.visual_bounding_rect().center()),
+            _=>None
+        }).unwrap_or_else(||panic!("控件不可见 {text}"))
+    }
+    fn click(h:&mut H,text:&str){
+        let pos=visible(h,text);
+        for pressed in [true,false]{
+            draw(h,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);
+        }
+    }
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.app.settings_open=true;h.app.settings.clipboard_history=true;
+    assert!(h.app.clipboard_active());
+    for _ in 0..3{draw(&mut h,vec![]);}
+    click(&mut h,"＋ 添加账号");
+    assert_eq!(h.app.quota.provider,Provider::DeepSeek);
+    assert!(!h.app.clipboard_active());
+    // 含空格的测试值永远无法通过本地格式检查，下面注入模拟响应，不请求外部服务。
+    h.app.quota.api_key="fixture secret".into();
+    for _ in 0..4{draw(&mut h,vec![]);}
+    for label in ["DeepSeek","https://api.deepseek.com","API Key","验证并连接"]{visible(&h,label);}
+    assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("fixture")||t.galley.text().contains("JSON"))));
+    click(&mut h,"仅查余额");
+    assert!(h.app.quota.api_connecting.is_some()&&h.app.quota.api_key.is_empty());
+    let zero=deepseek::parse(&serde_json::json!({"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"0","granted_balance":"0","topped_up_balance":"0"}]})).unwrap();
+    h.app.quota.api_connecting=Some(Connect::ready_test(zero));
+    h.app.quota_tick();
+    let note=&h.app.quota.note;
+    assert!(note.contains("¥0.00")&&note.contains("暂不可用")&&note.contains("未保存密钥"),"{note}");
+    assert!(h.app.quota.rows.is_empty()&&h.app.quota.config.accounts.is_empty());
+    for name in ["ai-quota.json","ai-quota-cache.json","ai-quota-vault-cleanup.json"]{
+        assert!(!crate::model::config_dir().join(name).exists(),"{name}");
+    }
+    h.app.quota.provider=Provider::NewApi;
+    h.app.quota.source="https://relay.example/v1".into();
+    h.app.quota.api_key="fixture secret".into();
+    h.app.quota.note.clear();
+    for _ in 0..4{draw(&mut h,vec![]);}
+    for label in ["自定义中转站","Base URL","仅查余额","验证并连接"]{visible(&h,label);}
+    click(&mut h,"仅查余额");
+    let token=crate::quota::relay::parse_new_api(&serde_json::json!({
+        "object":"token_usage","unlimited_quota":true,"total_used":0
+    })).unwrap();
+    h.app.quota.api_connecting=Some(Connect::ready_test(token));
+    h.app.quota_tick();
+    for _ in 0..8{draw(&mut h,vec![]);}
+    assert!(h.app.quota.note.contains("用户 Token"));
+    visible(&h,&format!("●  {}",h.app.quota.note));
+    h.app.quota_close_connection();
+    assert!(h.app.clipboard_active()&&h.app.quota.api_key.is_empty());
+}
+
+#[test]
 fn quota_new_api_user_connection_switches_without_reusing_api_key(){
     fn draw(h:&mut H,raster:&mut crate::preview_raster::Raster,events:Vec<egui::Event>)->egui::FullOutput{
         h.t+=0.2;let output=h.ctx.run(egui::RawInput{time:Some(h.t),screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(780.0,850.0))),events,..Default::default()},|ctx|{egui::CentralPanel::default().show(ctx,|ui|h.app.quota_settings(ui));});
@@ -12224,7 +12298,7 @@ fn quota_acceptance_grouped_connections_preserve_saved_sources() {
         for _ in 0..3{
             let output=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(780.0,850.0))),..Default::default()},|ctx|{egui::CentralPanel::default().show(ctx,|ui|h.app.quota_settings(ui));});h.shapes=output.shapes;
         }
-        let expected=if provider.relay(){"中转站"}else{"GLM / ZCode"};
+        let expected=if provider.relay(){"自定义中转站"}else{"GLM / ZCode"};
         assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==expected)),"应显示统一入口：{expected}");
         if provider==Provider::ZCode{
             assert_eq!(h.app.quota.provider,Provider::Glm);assert_eq!(h.app.quota.source,"cn");
@@ -12255,7 +12329,12 @@ fn quota_glm_get_key_link_follows_region_without_submitting_the_key(){
         h.app.settings_open=true;h.app.quota.provider=crate::quota::Provider::Glm;h.app.quota.connect_open=true;h.app.quota.source="cn".into();h.app.quota.api_key="synthetic-glm-key".into();
         let _=draw(&mut h,vec![]);let _=draw(&mut h,vec![]);let mut output=draw(&mut h,vec![]);
         for (region,url) in [("中国区","https://bigmodel.cn/coding-plan/personal/overview"),("国际区","https://z.ai/manage-apikey/apikey-list")]{
-            output=click(&mut h,&output,region);h.app.pending.clear();output=click(&mut h,&output,"获取密钥");
+            output=click(&mut h,&output,region);
+            if region=="国际区"{
+                assert!(h.app.quota.api_key.is_empty(),"切换地区不能沿用旧密钥");
+                h.app.quota.api_key="synthetic-glm-key".into();
+            }
+            h.app.pending.clear();output=click(&mut h,&output,"获取密钥");
             assert!(h.app.pending.iter().any(|cmd|matches!(cmd,crate::app::Cmd::OpenUrl(target)if target==url)));
             assert_eq!(h.app.quota.api_key,"synthetic-glm-key");assert!(h.app.quota.api_connecting.is_none());assert!(h.app.quota.config.accounts.is_empty());
         }
