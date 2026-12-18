@@ -12,23 +12,26 @@
 
 </div>
 
-这是 Gerbee 基于小唐的开源项目[岛仔](https://github.com/Renly1994/xiaotang-daozai)制作的 macOS 分支。当前提供 **Apple 芯片 Mac（arm64）** 的 DMG 安装包。
+这是 Gerbee 基于小唐的开源项目[岛仔](https://github.com/Renly1994/xiaotang-daozai)制作的 macOS 分支。
 
 ## 下载安装
 
-1. 前往[本仓库最新正式版](https://github.com/Gerbeewang/xiaotang-daozai/releases/latest)，在 **Assets** 中下载文件名以 `-macos-arm64.dmg` 结尾的安装包。
-2. 打开 DMG，把「岛仔」拖到「应用程序」文件夹。
-3. 从「应用程序」打开岛仔。点击菜单栏的「岛」可打开设置、切换开机启动或退出。岛仔运行时不显示在程序坞中。
+**适用于 Apple 芯片 Mac（M 系列，arm64）。** 当前安装包不支持 Intel Mac。
 
-从 v0.6.80 起，正式版使用岛仔项目专用的自签名证书，尚未经过 Apple 公证。首次打开时，macOS 可能提示无法验证开发者。升级后，系统也可能再次请求蓝牙、自动化或钥匙串等权限。
+1. 打开[最新正式版](https://github.com/Gerbeewang/xiaotang-daozai/releases/latest)，在 **Assets** 中下载以 `-macos-arm64.dmg` 结尾的文件。
+2. 打开 DMG，把「岛仔」拖入「应用程序」文件夹。
+3. 从「应用程序」启动岛仔。点击屏幕顶部菜单栏的「岛」可打开设置、切换开机启动或退出。岛仔不会在程序坞中显示图标。
+
+正式版使用项目专用的自签名证书，尚未经过 Apple 公证。首次打开时，macOS 可能提示无法验证开发者。更新后，系统也可能再次请求蓝牙、自动化或钥匙串权限。
 
 ## 检查更新
 
-**正在使用 v0.6.79 或更早版本？** 需要先手动升级一次。从菜单栏选择 **岛 → 退出**，打开[最新正式版 DMG](https://github.com/Gerbeewang/xiaotang-daozai/releases/latest)，把新版拖入「应用程序」替换旧版，再打开岛仔。
+在 **设置 → 关于** 点击 **检查更新**。岛仔只查询本仓库的 GitHub 正式版。
 
-从 v0.6.80 起，打开 **设置 → 关于 → 检查更新**。岛仔只查询本仓库的 GitHub 正式版。发现新版后，点击 **更新并重启** 才会开始下载。
+- 显示「已是最新版本」时，无需重新安装。
+- 发现新版后，点击 **更新并重启** 才会开始下载。岛仔会校验安装包和应用签名，在原位置替换应用并重启，保留本机设置和记录。
 
-岛仔会核对 DMG 的 SHA-256 摘要和 Ed25519 签名，再检查应用标识、版本号和 macOS 代码签名。通过检查后，岛仔会在原路径替换应用并重启，保留本机设置和记录。如果安装目录不可写，可按上面的步骤手动升级。
+如果无法在应用内更新，可以**手动安装**。从菜单栏选择 **岛 → 退出**，打开[最新正式版](https://github.com/Gerbeewang/xiaotang-daozai/releases/latest)的 DMG，将「岛仔」拖入「应用程序」并选择「替换」，然后重新打开岛仔。
 
 ## 常用操作
 
@@ -51,7 +54,7 @@
 
 打开 **设置 → AI 额度 → ＋ 添加账号**。默认选中 DeepSeek，已填好官方 Base URL。粘贴 API Key，点 **仅查余额** 即可查看结果，无需登录 JSON 文件。
 
-**仅查余额** 或 **仅查额度** 只查询一次，不保存密钥或添加账号。需要自动刷新时，点击 **验证并连接**。验证成功后，岛仔会将密钥存入 macOS 钥匙串。
+**仅查余额** 或 **仅查额度** 只查询一次，不保存密钥或添加账号。需要自动刷新时，点击 **验证并连接**。验证成功后，岛仔会将密钥存入 macOS 钥匙串。启用 AI 额度后，已连接且启用的账号约每 3 分钟自动刷新一次。服务商限流时，刷新可能会延后。
 
 | 服务 | 查询方式 |
 | --- | --- |
@@ -103,11 +106,7 @@ bash scripts/package-macos.sh
 
 从终端直接运行的开发版没有应用包内的媒体组件，验证系统播放会话及封面同步需要运行打包后的应用。
 
-### 维护者发布更新
-
-正式构建使用 \`DAOZAI_SIGNING_IDENTITY=local bash scripts/package-macos.sh\`。发布机需保管并备份专用代码签名目录 \`~/Library/Application Support/Daozai Release Signing/\` 和独立的更新私钥 \`~/.config/daozai-release/update.pk8\`，切勿提交这些文件。已有应用依赖这两份身份验证后续更新。
-
-运行 \`cargo run --locked --example sign_update -- dist/Daozai-版本号-macos-arm64.dmg\`，将输出的签名注释原样单独放入对应 GitHub Release 正文。上传同一份 DMG，核对 GitHub 的 SHA-256 与本地一致。发布后可执行 \`cargo test --locked --lib updates::tests::live_update_check -- --ignored --exact\` 验证公开更新信息。
+正式版的打包、签名和更新验证步骤见[发布 Mac 版](CONTRIBUTING.md#发布-mac-版)。
 
 ## 原作者与致谢
 

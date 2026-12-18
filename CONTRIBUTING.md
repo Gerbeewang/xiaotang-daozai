@@ -18,9 +18,14 @@ cargo run --locked --bin daozai
 
 ## 发布 Mac 版
 
-同步更新 `Cargo.toml`、`Cargo.lock` 和更新记录。在 `main` 的发布提交上打 `v主版本.次版本.修订号` 标签，将打包脚本生成的 DMG 作为同一标签的 GitHub Release 附件上传。保留文件名格式，例如 `Daozai-0.6.78-macos-arm64.dmg`，以便应用匹配版本和架构。
+发布机需妥善保管并备份代码签名目录 `~/Library/Application Support/Daozai Release Signing/` 和更新私钥 `~/.config/daozai-release/update.pk8`。切勿将这些文件提交到仓库。
 
-确认附件上传完整后，将正式版标记为 Latest。草稿和预发布版不会被「检查更新」选中。发布后可运行以下测试验证公开的更新地址和安装包。
+1. 同步更新 `Cargo.toml`、`Cargo.lock` 和更新记录。在 `main` 的发布提交上打 `v主版本.次版本.修订号` 标签。
+2. 运行 `DAOZAI_SIGNING_IDENTITY=local bash scripts/package-macos.sh` 生成正式安装包。保留文件名格式 `Daozai-版本号-macos-arm64.dmg`，其中版本号不带 `v`。
+3. 将命令中的「版本号」替换为实际版本号，运行 `cargo run --locked --example sign_update -- dist/Daozai-版本号-macos-arm64.dmg`。将输出的签名注释原样放在对应 GitHub Release 正文中，单独占一行。编辑发布说明时保留这行注释。
+4. 上传同一份 DMG，核对 GitHub 的 SHA-256 与本地一致，再将正式版标记为 Latest。草稿和预发布版不会被「检查更新」选中。
+
+岛仔会核对 DMG 的 SHA-256 摘要和 Ed25519 签名，再检查应用标识、版本号和 macOS 代码签名。发布后可运行以下测试，检查公开的更新地址和签名信息。
 
 ```sh
 cargo test --locked --lib updates::tests::live_update_check -- --ignored --exact --nocapture
