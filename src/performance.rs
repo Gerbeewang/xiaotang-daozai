@@ -284,6 +284,13 @@ impl Reading {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) struct MemoryRelease {
+    pub(crate) result: std::sync::mpsc::Receiver<usize>,
+    pub(crate) before: Option<usize>,
+    pub(crate) cleared: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Monitor {
     pub latest: Reading,
@@ -297,6 +304,8 @@ pub(crate) struct Monitor {
     pub list_view: View,
     #[cfg(target_os = "macos")]
     worker: Option<MacWorker>,
+    #[cfg(target_os = "macos")]
+    pub(crate) release: Option<MemoryRelease>,
 }
 
 /// macOS 的后台采样线程：每秒采一轮，界面可见时才请求重绘。
@@ -361,6 +370,21 @@ impl Drop for MacWorker {
 }
 
 impl Monitor {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_unused_memory(&mut self, ctx: &egui::Context, before: Option<usize>, cleared: usize) -> std::io::Result<()> {
+        if self.release.is_some() { return Ok(()); }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::Builder::new().name("daozai-memory".into()).spawn(move || {
+            // 等待当前帧提交，避免在旧纹理仍被绘制时统计。主线程照常响应。
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = tx.send(macos::release_unused_memory());
+            ctx.request_repaint();
+        })?;
+        self.release = Some(MemoryRelease { result: rx, before, cleared });
+        Ok(())
+    }
+
     pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, ctx: &egui::Context) {
         #[cfg(target_os = "macos")]
         {
@@ -380,7 +404,13 @@ impl Monitor {
             };
             let previous = std::mem::replace(&mut self.latest, last);
             self.latest.keep_lists(previous);
-            self.history.extend(queue.drain(..));
+            // 趋势只用数字，避免为每秒的历史曲线留存整份进程排行、图标和磁盘列表。
+            self.history.extend(queue.drain(..).map(|(at, mut sample)| {
+                sample.by_cpu = Vec::new();
+                sample.by_memory = Vec::new();
+                sample.volumes = Vec::new();
+                (at, sample)
+            }));
             drop(queue);
             while self
                 .history

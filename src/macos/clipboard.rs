@@ -12,7 +12,7 @@ use crate::clipboard::Shared;
 const POLL: Duration = Duration::from_millis(400);
 const HISTORY_COPY: &str = "com.renly.daozai.clipboard-history-copy";
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
-const IGNORED_TYPES: [&str; 3] = [
+pub(super) const IGNORED_TYPES: [&str; 3] = [
     HISTORY_COPY,
     CONCEALED,
     "org.nspasteboard.TransientType",

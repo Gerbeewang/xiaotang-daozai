@@ -771,7 +771,7 @@ impl App {
     // ================= 置物架 =================
     /// 标题旁的「文件 | 剪贴板」分栏，返回分栏右边缘。
     /// 页面标题处的「置物架 | 剪贴板」分栏，返回分栏右边缘。
-    fn shelf_tabs(&mut self, c: &Card, x: f32) -> f32 {
+    fn shelf_tabs(&mut self, c: &Card, x: f32, tab: usize) -> f32 {
         let labels = [crate::tr!("置物架", "Shelf"), crate::tr!("剪贴板", "Clipboard")];
         let font = 12.0;
         let widths: Vec<f32> = labels.iter().map(|l| c.text_w(l, font, W::Bold) + 14.0).collect();
@@ -780,7 +780,7 @@ impl App {
         else { c.fill(x,9.5,total,21.0,10.5,theme::BTN); }
         let mut left = x + 2.0;
         for (i, (label, w)) in labels.iter().zip(&widths).enumerate() {
-            let selected = self.shelf_tab == i;
+            let selected = tab == i;
             let r = c.hit(left, 9.5, *w, 21.0, ("shelf-tab", i));
             let (h, _) = c.hover_t(&r);
             if selected {
@@ -802,11 +802,15 @@ impl App {
     pub(crate) fn page_shelf(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let n = self.shelf.items.len();
         let drag = self.drag_a;
-        // 拖文件进来时回到「文件」分栏。
-        if drag > 0.002 { self.shelf_tab = 0; }
-        self.shelf_tabs(header, 13.0);
+        // 预览不会改写原分栏，确认放下后才切换。
+        let tab = if drag > 0.002 { usize::from(self.drag_text) } else { self.shelf_tab };
+        self.shelf_tabs(header, 13.0, tab);
         let header=header.shifted(-self.right_header_shift(),0.0);
-        if self.shelf_tab == 1 {
+        if tab == 1 && drag > 0.002 {
+            self.drag_overlay(&c.faded(drag));
+            return;
+        }
+        if tab == 1 {
             self.page_clipboard(c, &header, env, cmds);
             return;
         }
@@ -856,8 +860,8 @@ impl App {
                 let ec = body.faded(a);
                 ec.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
                 paint::tray(&ec, 209.5, 60.0, 28.0, 0.0, Color32::from_gray(200), Color32::from_gray(80));
-                ec.text(209.5, 93.0, crate::tr!("把文件拖到这儿", "Drop files here"), 12.0, W::Semibold, theme::WHITE, H::Center);
-                ec.text(209.5, 108.0, crate::tr!("只记位置，不复制文件 · 点一下打开", "Stores file paths · Click to open"), size::TINY, W::Regular, theme::GRAY, H::Center);
+                ec.text(209.5, 93.0, crate::tr!("拖入文件或选中的文字", "Drop files or selected text here"), 12.0, W::Semibold, theme::WHITE, H::Center);
+                ec.text(209.5, 108.0, crate::tr!("文件只记位置，文字存到「剪贴板」", "Keep file paths and save text under Clipboard"), size::TINY, W::Regular, theme::GRAY, H::Center);
             }
         } else {
             self.shelf_row(&body, cmds);
@@ -951,16 +955,17 @@ impl App {
 
     // ================= 剪贴板（置物架第二个分栏） =================
     fn page_clipboard(&mut self, c: &Card, header: &Card, _env: &Env, _cmds: &mut Vec<Cmd>) {
-        if !self.settings.clipboard_history {
+        let include_copied = self.settings.clipboard_history;
+        let items = self.clipboard.lock().display_items(include_copied);
+        if !include_copied && items.is_empty() {
             c.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
             c.text(209.5, 66.0, crate::tr!("剪贴板记录已关闭", "Clipboard history is off"), 12.0, W::Semibold, theme::WHITE, H::Center);
-            c.text(209.5, 82.0, crate::tr!("开启后，最近复制的文字会出现在这里", "Turn it on to see recently copied text"), size::TINY, W::Regular, theme::GRAY, H::Center);
+            c.text(209.5, 82.0, crate::tr!("仍可拖入选中的文字，开启后也会记录复制的内容", "Drag text here, or turn on clipboard history"), size::TINY, W::Regular, theme::GRAY, H::Center);
             let (r, bc) = capsule(c, 179.5, 92.0, 60.0, 20.0, "clip-enable", theme::BTN, theme::BTN_HOVER);
             bc.centered_text(209.5, 102.0, crate::tr!("开启", "Turn on"), size::SMALL, W::Semibold, theme::WHITE, H::Center);
             if r.clicked() { self.settings.clipboard_history = true; self.clipboard.set_enabled(true); self.settings.save(); }
             return;
         }
-        let items = self.clipboard.lock().display_items();
         let n = items.len();
         let recent = items.iter().filter(|clip| !clip.pinned).count();
         self.clip_first = self.clip_first.min(n.saturating_sub(CLIP_ROWS));
@@ -984,10 +989,10 @@ impl App {
             let r = r.on_hover_text(if confirming { crate::tr!("再点一次清空未固定的记录", "Click again to clear unpinned items") } else { crate::tr!("清空未固定的记录", "Clear unpinned items") });
             if r.clicked() {
                 if confirming {
-                    self.clipboard.lock().clear_recent();
+                    self.clipboard.lock().clear_visible_recent(include_copied);
                     self.clip_first = 0;
                     self.clip_confirm_clear = None;
-                    self.say(crate::tr!("剪贴板记录已清空（固定的保留）", "Clipboard history cleared. Pinned items kept."));
+                    self.say(crate::tr!("已清空未固定的文字", "Unpinned text cleared"));
                 } else {
                     self.clip_confirm_clear = Some(self.t);
                 }
@@ -997,7 +1002,7 @@ impl App {
         if n == 0 {
             c.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
             paint::clipboard_glyph(c, 209.5, 58.0, 22.0, Color32::from_gray(200), Color32::from_gray(80));
-            c.text(209.5, 93.0, crate::tr!("复制的文字会出现在这里", "Copied text appears here"), 12.0, W::Semibold, theme::WHITE, H::Center);
+            c.text(209.5, 93.0, crate::tr!("复制或拖入的文字会出现在这里", "Copied or dropped text appears here"), 12.0, W::Semibold, theme::WHITE, H::Center);
             c.text(209.5, 108.0, crate::tr!("记录保存在本机，重新打开仍可查看", "History is saved on this device"), size::TINY, W::Regular, theme::GRAY, H::Center);
             return;
         }
@@ -1127,7 +1132,9 @@ impl App {
             let bob = ((self.t * 5.0).sin() as f32 * 0.5 + 0.5) * 3.0;
             paint::tray(c, 209.5, 64.0, 30.0, bob, theme::WHITE, Color32::from_gray(90));
         }
-        c.text(209.5, 98.0, crate::tr!("松手放进置物架", "Release to add to the shelf"), 12.0, W::Semibold, theme::WHITE, H::Center);
+        let label = if self.drag_text { crate::tr!("松手保存文字到「剪贴板」", "Release to save text in Clipboard") }
+            else { crate::tr!("松手放进置物架", "Release to add to the shelf") };
+        c.text(209.5, 98.0, label, 12.0, W::Semibold, theme::WHITE, H::Center);
     }
 
     // ================= 待办 =================

@@ -34,6 +34,13 @@ pub(crate) struct State {
     failed: bool,
 }
 
+impl State {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_background(&mut self) -> usize {
+        usize::from(self.background.take().is_some())
+    }
+}
+
 fn clock_hours(now: i64, forecast: &[weather::Hour]) -> Vec<weather::Hour> {
     let first = if let Some(h) = forecast.first() {
         now - (now - h.at).rem_euclid(3600)

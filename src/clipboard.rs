@@ -1,4 +1,4 @@
-//! 剪贴板记录：最近复制的文字，在置物架页的「剪贴板」里查看、再次复制、固定和置顶。
+//! 剪贴板记录：最近复制或手动拖入的文字，在置物架页的「剪贴板」里查看、再次复制、固定和置顶。
 //!
 //! - 只记文字；图片和文件不记录。
 //! - 最近记录与固定条目都保存在本机 `clipboard.json`。
@@ -12,6 +12,19 @@ pub const MAX_RECENT: usize = 30;
 /// 单条最长字符数，超过的不记录（大段日志、整份文件内容）。
 pub const MAX_CHARS: usize = 20_000;
 pub const MAX_PINNED: usize = 20;
+pub(crate) const DRAG_TEXT_MIME: &str = "text/plain";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TextError { Empty, TooLong, Secret, Save }
+
+fn validate(text: &str) -> Result<(), TextError> {
+    if text.chars().nth(MAX_CHARS).is_some() { return Err(TextError::TooLong); }
+    if text.trim().is_empty() { return Err(TextError::Empty); }
+    if text.trim().strip_prefix("sk-").is_some_and(|key| {
+        key.len() >= 24 && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }) { return Err(TextError::Secret); }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clip {
@@ -19,6 +32,8 @@ pub struct Clip {
     /// 本地时间 `HH:MM`。
     pub at: String,
     pub pinned: bool,
+    /// 关闭自动记录时只展示用户主动投放过的文字。
+    pub(crate) dropped: bool,
     /// 置顶条目按此值升序显示，0 表示最近置顶。
     pub(crate) top_order: Option<u64>,
 }
@@ -34,21 +49,41 @@ pub struct History {
 impl History {
     /// 新内容放到最近复制的第一条，同样的文字保留原有固定和置顶状态。
     pub fn push(&mut self, text: &str, at: &str) -> bool {
-        if text.trim().is_empty() || text.chars().count() > MAX_CHARS { return false; }
-        // 复制的整段内容像常见 API 密钥时，不写入普通文本历史。
-        if text.trim().strip_prefix("sk-").is_some_and(|key| {
-            key.len() >= 24 && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        }) { return false; }
+        validate(text).is_ok() && self.insert(text, at, false)
+    }
+
+    /// 手动拖入不依赖监听开关，也不向系统剪贴板写入内容。
+    pub(crate) fn drop_text(&mut self, text: &str, at: &str) -> Result<(), TextError> {
+        validate(text)?;
+        if self.items.first().is_some_and(|c| c.text == text && c.dropped) {
+            return Ok(());
+        }
+        // 如果保存失败，恢复原列表，避免挤走旧记录或显示保存成功。
+        let original = self.items.clone();
+        let version = self.version;
+        if !self.insert(text, at, true) {
+            self.items = original;
+            self.version = version;
+            return Err(TextError::Save);
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, text: &str, at: &str, dropped: bool) -> bool {
         let item = match self.position(text) {
-            Some(0) => return false,
-            Some(i) => Clip { at: at.to_string(), ..self.items.remove(i) },
-            None => Clip { text: text.to_string(), at: at.to_string(), pinned: false, top_order: None },
+            Some(0) if !dropped => return false,
+            Some(i) => {
+                let mut item = self.items.remove(i);
+                item.at = at.to_string();
+                item.dropped |= dropped;
+                item
+            }
+            None => Clip { text: text.to_string(), at: at.to_string(), pinned: false, dropped, top_order: None },
         };
         self.items.insert(0, item);
         let mut recent = 0;
         self.items.retain(|c| c.pinned || { recent += 1; recent <= MAX_RECENT });
-        self.changed();
-        true
+        self.changed()
     }
 
     /// 完整文字是去重键。界面在持锁时按此键定位要操作的记录。
@@ -56,8 +91,12 @@ impl History {
         self.items.iter().position(|clip| clip.text == text)
     }
 
-    pub(crate) fn display_items(&self) -> Vec<Clip> {
-        let mut items = self.items.clone();
+    pub(crate) fn visible_count(&self, include_copied: bool) -> usize {
+        self.items.iter().filter(|item| include_copied || item.dropped).count()
+    }
+
+    pub(crate) fn display_items(&self, include_copied: bool) -> Vec<Clip> {
+        let mut items: Vec<_> = self.items.iter().filter(|item| include_copied || item.dropped).cloned().collect();
         // 稳定排序，保留所有未置顶条目的最近复制顺序。
         items.sort_by_key(|clip| (clip.top_order.is_none(), clip.top_order));
         items
@@ -85,7 +124,11 @@ impl History {
 
     /// 清空未固定的条目，固定的保留。
     pub fn clear_recent(&mut self) {
-        self.items.retain(|c| c.pinned);
+        self.clear_visible_recent(true);
+    }
+
+    pub(crate) fn clear_visible_recent(&mut self, include_copied: bool) {
+        self.items.retain(|c| c.pinned || (!include_copied && !c.dropped));
         self.changed();
     }
 
@@ -100,7 +143,7 @@ impl History {
 
     fn to_json(&self) -> Vec<u8> {
         let rows: Vec<_> = self.items.iter().map(|c| serde_json::json!({
-            "pinned": c.pinned, "text": c.text, "at": c.at, "top_order": c.top_order,
+            "pinned": c.pinned, "text": c.text, "at": c.at, "top_order": c.top_order, "dropped": c.dropped,
         })).collect();
         serde_json::to_vec(&rows).unwrap_or_default()
     }
@@ -111,6 +154,7 @@ impl History {
             text: row.get("text")?.as_str()?.to_string(),
             at: row.get("at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             pinned: row.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true),
+            dropped: row.get("dropped").and_then(|v| v.as_bool()).unwrap_or(false),
             top_order: row.get("top_order").and_then(|v| v.as_u64()),
         })).filter(|c| !c.text.is_empty()).take(MAX_PINNED + MAX_RECENT).collect();
         Self { items, ..Self::default() }
@@ -128,12 +172,13 @@ impl History {
         history
     }
 
-    fn changed(&mut self) {
+    fn changed(&mut self) -> bool {
         self.version += 1;
         if let Some(path) = &self.path {
             if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
-            let _ = crate::model::atomic_write(path, &self.to_json());
+            return crate::model::atomic_write(path, &self.to_json()).is_ok();
         }
+        true
     }
 }
 
@@ -183,6 +228,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropped_text_is_explicit_private_and_preserves_existing_history() {
+        let mut h = History::from_json(br#"[{"text":"old","pinned":false}]"#);
+        assert_eq!(h.visible_count(false), 0);
+        for (value, error) in [
+            ("   ".to_owned(), TextError::Empty),
+            ("界".repeat(MAX_CHARS + 1), TextError::TooLong),
+            (format!("sk-{}", "a".repeat(28)), TextError::Secret),
+        ] {
+            assert_eq!(h.drop_text(&value, "12:55"), Err(error));
+        }
+        assert_eq!(h.items.len(), 1);
+        h.drop_text("one", "12:56").unwrap();
+        assert!(h.toggle_pin(0));
+        h.drop_text("two", "12:57").unwrap();
+        h.drop_text("one", "12:58").unwrap();
+        let mut reopened = History::from_json(&h.to_json());
+        assert_eq!(reopened.visible_count(false), 2);
+        assert!(reopened.display_items(false)[0].pinned);
+        reopened.clear_visible_recent(false);
+        assert_eq!(reopened.visible_count(false), 1);
+        assert_eq!(reopened.visible_count(true), 2);
+        assert!(reopened.position("old").is_some());
+    }
+
+    #[test]
+    fn dropped_text_save_failure_does_not_replace_history() {
+        let mut h = History::default();
+        h.push("keep", "12:00");
+        h.path = Some(std::env::temp_dir().join("not-a-file\0"));
+        assert_eq!(h.drop_text("unsaved", "12:03"), Err(TextError::Save));
+        assert_eq!(h.items.len(), 1);
+        assert_eq!(h.items[0].text, "keep");
+    }
+
+    #[test]
     fn clipboard_skips_likely_api_keys_without_losing_normal_text() {
         let mut h = History::default();
         let key = format!("sk-{}", "a1".repeat(16));
@@ -208,7 +288,7 @@ mod tests {
         for i in 0..(MAX_RECENT + 5) { h.push(&format!("n{i}"), "10:00"); }
         assert_eq!(h.items.iter().filter(|c| !c.pinned).count(), MAX_RECENT);
         assert_eq!(h.toggle_top("a"), None, "仅置顶的仍受最近历史上限约束");
-        let first = &h.display_items()[0];
+        let first = &h.display_items(true)[0];
         assert!(first.text == "b" && first.pinned && first.top_order.is_some(), "固定的不会被挤掉");
         h.clear_recent();
         assert_eq!(h.items.len(), 1);
@@ -229,8 +309,8 @@ mod tests {
         history.remove(0);
         let mut reopened = History::load_from(path.clone());
         assert_eq!(reopened.items, history.items);
-        assert_eq!(reopened.display_items()[0].text, "临时置顶");
-        assert_eq!(reopened.display_items()[1].text, "old");
+        assert_eq!(reopened.display_items(true)[0].text, "临时置顶");
+        assert_eq!(reopened.display_items(true)[1].text, "old");
         reopened.clear_recent();
         let final_history = History::load_from(path.clone());
         assert_eq!(final_history.items.len(), 1);
@@ -245,12 +325,12 @@ mod tests {
         for text in ["a", "b", "c"] {
             history.push(text, "09:00");
         }
-        let selected = history.display_items()[1].text.clone();
+        let selected = history.display_items(true)[1].text.clone();
         history.push("d", "09:00");
         assert_eq!(history.toggle_top(&selected), Some(true));
         assert_eq!(history.toggle_top("a"), Some(true));
         let visible = |history: &History| {
-            history.display_items().into_iter().map(|clip| clip.text).collect::<Vec<_>>()
+            history.display_items(true).into_iter().map(|clip| clip.text).collect::<Vec<_>>()
         };
         assert_eq!(visible(&history), ["a", "b", "d", "c"]);
         assert!(history.push("b", "09:01"));

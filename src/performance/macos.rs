@@ -6,6 +6,16 @@ use std::time::Instant;
 
 use super::{Process, Reading, Volume};
 
+/// 仅请求本进程的分配器归还闲置页面。返回值是分配器的实际报告，
+/// 不以整机用量的两次采样之差估算，也不需要管理员权限。
+pub(super) fn release_unused_memory() -> usize {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: macOS malloc.h 约定 NULL 代表本进程的所有 zone，0 代表尽可能回收。
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+}
+
 /// 采样器：保存上一次的累计值，两次采样求差得到速率与占用率。
 #[derive(Default)]
 pub(super) struct Sampler {

@@ -52,6 +52,13 @@ impl Cache {
     }
     pub fn remove(&mut self,path:&Path){self.entries.remove(path);self.pending.remove(path);}
     pub fn clear(&mut self){self.entries.clear();self.pending.clear();}
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_previews(&mut self) -> usize {
+        let count = self.entries.len();
+        // 释放缓存和队列。已经在生成的预览不会重新填回缓存。
+        *self = Self::default();
+        count
+    }
 }
 
 fn load_preview(path:&Path)->Loaded {

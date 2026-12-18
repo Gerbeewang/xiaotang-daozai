@@ -969,6 +969,7 @@ pub struct App {
 
     // 拖入
     pub(crate) drag_hot: bool,
+    pub(crate) drag_text: bool,
     drag_departing: bool,
     pub(crate) drag_a: f32,
     drag_saved: Option<usize>,
@@ -1228,6 +1229,7 @@ impl App {
             wheel_at: -1.0,
             wheel_page_at: -1.0,
             drag_hot: false,
+            drag_text: false,
             drag_departing: false,
             drag_a: 0.0,
             drag_saved: None,
@@ -2750,6 +2752,8 @@ impl App {
         self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
+        #[cfg(target_os = "macos")]
+        self.poll_memory_release();
         if self.performance_on_bar() {layout.add_performance(self.settings.performance_bar.width(self.live_performance_metrics(),&self.settings.performance_metric_order));}
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
         let resident_day=if self.settings.resident_date==model::ResidentDate::Off {None}else{
@@ -2840,25 +2844,34 @@ impl App {
         let dock = self.dock();
 
         // ---------- 输入：拖放 ----------
-        let (hovering_files, dropped) = if env.screen_locked { (false, Vec::new()) } else { ctx.input(|i| {
+        let (hovering_shelf, text_hover, dropped, text_drop) = if env.screen_locked || !self.module_on(SHELF_PAGE) {
+            (false, false, Vec::new(), None)
+        } else { ctx.input(|i| {
+            let hover = &i.raw.hovered_files;
+            let items = &i.raw.dropped_files;
             (
-                !i.raw.hovered_files.is_empty(),
-                i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
+                !hover.is_empty(),
+                hover.iter().any(|f| f.mime == crate::clipboard::DRAG_TEXT_MIME),
+                items.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
+                items.iter().find(|f| f.path.is_none() && f.mime == crate::clipboard::DRAG_TEXT_MIME).map(|f| f.bytes.clone()),
             )
         }) };
         let plugin_drop_hovered = false;
-        let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered;
-        if !dropped.is_empty() && self.settings.visible_pages[3] {
+        if !dropped.is_empty() {
             self.on_drop(dropped);
-            self.show_page(3);
-        } else if hovering_files && !self.drag_hot {
+            self.show_page(SHELF_PAGE);
+        } else if let Some(bytes) = text_drop {
+            self.on_text_drop(bytes.as_deref());
+            self.show_page(SHELF_PAGE);
+        } else if hovering_shelf && !self.drag_hot {
+            self.drag_text = text_hover;
             self.drag_hot = true;
             self.drag_departing = false;
             if self.page != 3 {
                 self.drag_saved = Some(self.page);
                 self.go(3, if self.page < 3 { 1.0 } else { -1.0 });
             }
-        } else if !hovering_files && self.drag_hot {
+        } else if !hovering_shelf && self.drag_hot {
             self.drag_hot = false;
             self.drag_departing = true;
         }
@@ -2900,7 +2913,7 @@ impl App {
             self.hover_lock = false;
         }
         if env.cursor != self.last_cursor || ctx.input(|i| !i.events.is_empty()) {
-            if inside || hovering_files || ctx.input(|i| !i.events.is_empty()) {
+            if inside || hovering_shelf || ctx.input(|i| !i.events.is_empty()) {
                 self.last_input = env.t;
             }
             self.last_cursor = env.cursor;
@@ -2979,7 +2992,7 @@ impl App {
                             TODO_PAGE if crate::pages::TODO_LIST_RECT.contains(cursor)
                                 =>Some((&mut self.todo_first,self.todo_scroll_max)),
                             3 if clipboard_body
-                                =>Some((&mut self.clip_first,self.clipboard.lock().items.len().saturating_sub(crate::pages::CLIP_ROWS))),
+                                =>Some((&mut self.clip_first,self.clipboard.lock().visible_count(self.settings.clipboard_history).saturating_sub(crate::pages::CLIP_ROWS))),
                             3 if !clipboard_tab && Rect::from_min_max(Pos2::new(36.0,28.0),Pos2::new(383.0,128.0)).contains(cursor)
                                 =>Some((&mut self.shelf_first,self.shelf.items.len().saturating_sub(5))),
                             PERFORMANCE_PAGE if performance_list && performance_max>0
@@ -4905,7 +4918,21 @@ impl App {
             }
             5 => self.page_mail(c, env, cmds),
             6 => self.page_quota(c,&actions),
-            PERFORMANCE_PAGE => self.page_performance(c),
+            PERFORMANCE_PAGE => {
+                self.page_performance(c);
+                #[cfg(target_os = "macos")]
+                if self.memory_release_button(&actions) {
+                    // 只丢弃可重建的预览与排版缓存。保留原文件、剪贴板、邮件和采样曲线。
+                    let before = crate::resources::snapshot().map(|s| s.private_bytes);
+                    let cleared = self.icons.release_previews() + self.mail_lines_cache.len()
+                        + self.time_island.release_background();
+                    self.mail_lines_cache = Vec::new();
+                    c.ui.ctx().memory_mut(|m| m.caches = Default::default());
+                    if self.performance.release_unused_memory(c.ui.ctx(), before, cleared).is_err() {
+                        self.say(crate::tr!("内存回收未启动，请重试", "Could not start memory cleanup"));
+                    }
+                }
+            }
             8 => self.page_weather(c,&actions,env,cmds),
             TIME_ISLAND_PAGE => self.page_time_island(c,&actions,env,cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
@@ -5211,9 +5238,40 @@ impl App {
         self.ly = LyricsState { key: format!("{title}|{artist}|{duration:.0}"), lyrics: Some(l), ..Default::default() };
     }
 
+    fn on_text_drop(&mut self, bytes: Option<&[u8]>) {
+        use crate::clipboard::TextError;
+        self.drag_hot = false;
+        self.drag_departing = false;
+        self.drag_saved = None;
+        self.drag_a = 0.0;
+        self.clip_confirm_clear = None;
+        self.confirm_clear = None;
+        let result = bytes.ok_or(TextError::TooLong).and_then(|data| {
+            let text = std::str::from_utf8(data).map_err(|_| TextError::Empty)?;
+            let at = chrono::Local::now().format("%H:%M").to_string();
+            let mut history = self.clipboard.lock();
+            history.drop_text(text, &at)?;
+            let index = history.display_items(self.settings.clipboard_history).iter().position(|c| c.text == text).unwrap_or(0);
+            Ok(index)
+        });
+        match result {
+            Ok(index) => {
+                self.shelf_tab = 1;
+                self.clip_first = index.saturating_sub(crate::pages::CLIP_ROWS - 1);
+                self.say(crate::tr!("文字已存入置物架", "Text saved to the shelf"));
+                self.pet.react(PetState::Happy);
+            }
+            Err(TextError::TooLong) => self.say(crate::tr!("文字超过 20,000 字，请分段拖入", "Drag up to 20,000 characters at a time")),
+            Err(TextError::Empty) => self.say(crate::tr!("没有可保存的文字", "No text to save")),
+            Err(TextError::Secret) => self.say(crate::tr!("疑似密钥，未保存", "Possible API key. Text not saved.")),
+            Err(TextError::Save) => self.say(crate::tr!("文字保存失败，请重试", "Couldn't save text. Try again.")),
+        }
+    }
+
     pub fn on_drop(&mut self, files: Vec<PathBuf>) {
         if !self.settings.visible_pages[3] || files.is_empty() { return; }
         self.shelf_tab = 0;
+        self.drag_text = false;
         self.drag_hot = false;
         self.drag_departing = false;
         self.drag_saved = None;

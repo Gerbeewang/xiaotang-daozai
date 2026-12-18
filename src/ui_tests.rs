@@ -2293,6 +2293,81 @@ fn island_position_drag_ignores_jitter_and_preserves_header_buttons(){
     }
 }
 #[test]
+fn shelf_text_drop_does_not_enable_history_or_touch_files() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.clipboard_history = false;
+    h.app.clipboard.set_enabled(false);
+    h.app.clipboard.lock().push("旧记录", "09:00");
+    h.app.go(1, 1.0);
+    for _ in 0..60 { h.frame(vec![]); }
+    h.cursor = Some(h.file_drop_zone.unwrap().center());
+    let mime = crate::clipboard::DRAG_TEXT_MIME.to_owned();
+    h.hovered_files.push(egui::HoveredFile { mime: mime.clone(), ..Default::default() });
+    for _ in 0..32 { h.frame(vec![]); }
+    assert!(h.app.drag_hot && h.app.drag_text);
+    assert_eq!(h.app.clipboard.lock().visible_count(false), 0);
+    h.hovered_files.clear();
+    let original = "  多行文字 🏝️\nline 2  ";
+    let text = egui::DroppedFile { mime, bytes: Some(original.as_bytes().into()), ..Default::default() };
+    h.dropped_files.push(text.clone());
+    for _ in 0..40 { h.frame(vec![]); }
+    assert_eq!(h.app.debug_state(), (crate::app::SHELF_PAGE, true));
+    assert_eq!(h.app.shelf_tab, 1);
+    assert!(!h.app.settings.clipboard_history && !h.app.clipboard.is_enabled());
+    assert!(!h.app.drag_hot && h.app.shelf.items.is_empty());
+    let history = crate::clipboard::History::load();
+    assert_eq!(history.visible_count(false), 1);
+    assert_eq!(history.display_items(false)[0].text, original);
+    assert_eq!(history.visible_count(true), 2);
+    h.app.set_page_visible(crate::app::SHELF_PAGE, false);
+    h.dropped_files.push(egui::DroppedFile { bytes: Some(b"hidden".as_slice().into()), ..text });
+    h.frame(vec![]);
+    assert_eq!(h.app.clipboard.lock().visible_count(true), 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn performance_release_memory_works_in_both_views_and_keeps_shelf_data() {
+    use crate::{app::PERFORMANCE_PAGE, performance::View};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.set_page_visible(PERFORMANCE_PAGE, true);
+    h.app.clipboard.lock().push("保留文字", "12:34");
+    h.app.shelf.items.push("保留条目".into());
+    h.app.show_page(PERFORMANCE_PAGE);
+    for view in [View::Overview, View::Memory] {
+        h.app.performance.view = Some(view);
+        h.hover(H::local(160., 125.), 0.75);
+        // 预热置物架缓存，验证按钮确实清除了预览，未移除对应条目。
+        let path = h.app.shelf.items[0].clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while h.app.icons.get(&h.ctx, &path).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.click_text("释放内存");
+        assert!(h.app.performance.release.as_ref().is_some_and(|job| job.cleared >= 1));
+        assert_eq!(h.app.icons.release_previews(), 0);
+        for _ in 0..400 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.frame(vec![]);
+            if h.app.performance.release.is_none() { break; }
+        }
+        assert!(h.app.performance.release.is_none());
+        h.hover(H::local(160., 125.), 0.25);
+        let result = h.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("岛仔已归还") || t.galley.text().starts_with("岛仔内存占用") || t.galley.text().contains("暂无可释放") || t.galley.text().contains("项岛仔缓存") => Some(t.galley.text()),
+            _ => None,
+        }).expect("完成后应显示实际回收量或没有可归还的提示");
+        println!("memory release {view:?} {result}");
+        assert_eq!(h.app.performance.view, Some(view));
+        assert_eq!(h.app.clipboard.lock().items[0].text, "保留文字");
+        assert_eq!(h.app.shelf.items[0], std::path::Path::new("保留条目"));
+    }
+}
+
+#[test]
 fn shelf_drop_zone_leaves_normal_hover_and_text_selection_unchanged(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     for _ in 0..90{h.frame(vec![]);}let zone=h.file_drop_zone.unwrap();
