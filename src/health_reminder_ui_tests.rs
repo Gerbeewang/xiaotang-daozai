@@ -140,15 +140,15 @@ fn health_side_docks_keep_confirmation_independent(){
 }
 
 #[test]
-fn health_fullscreen_hidden_keeps_pending_silent_and_returns_as_badges(){
+fn health_fullscreen_compact_keeps_pending_silent_and_returns_as_badges(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.settings.hide_fullscreen=true;h.app.settings.sound=true;h.fullscreen=true;h.frame(vec![]);
+    h.app.settings.compact_fullscreen=true;h.app.settings.sound=true;h.fullscreen=true;h.frame(vec![]);
     h.app.settings.lunch_rest=false;h.app.settings.water_start=0;h.app.settings.water_end=0;
     let timers=(h.app.last_reminder,h.app.sit_start);
     h.t+=61.0*60.0;h.cmds.clear();h.frame(vec![]);
     assert_eq!(h.app.health_pending,[true,true],"全屏期间仍记住两项待处理提醒");
     assert!(h.app.notice.is_none() && h.app.alerts.is_empty(),"全屏期间不弹出健康提醒");
-    assert!(h.app.health_badges().is_empty(),"全屏隐藏期间不显示健康常驻图标");
+    assert!(h.app.health_badges().is_empty(),"全屏收起期间不显示健康常驻图标");
     assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(..))),"开启声音也不能发送系统通知或响铃");
     assert_eq!(crate::model::load_health_pending(),[true,true]);
     let count=h.app.history.len();h.t+=500.0*60.0;h.frame(vec![]);
@@ -169,7 +169,7 @@ fn health_entering_fullscreen_clears_active_and_queued_popups_only(){
     h.app.alert("待办到时间了","检查周报",4,true);
     h.fullscreen=true;h.cmds.clear();h.frame(vec![]);
     let health=|alert:&crate::extras::Alert|alert.health().is_some();
-    assert!(!h.app.notice.as_ref().is_some_and(health) && !h.app.hud_notice.as_ref().is_some_and(health),"全屏隐藏时清除正在显示的健康横幅");
+    assert!(!h.app.notice.as_ref().is_some_and(health) && !h.app.hud_notice.as_ref().is_some_and(health),"全屏收起时清除正在显示的健康横幅");
     assert!(!h.app.alerts.iter().any(health),"健康提醒不能留在弹窗队列里等退出后重播");
     assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(title,..)if title=="喝水时间到了" || title==crate::app::SIT_TITLE)),"尚未发出的健康系统通知也要抑制");
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(title,..)if title=="待办到时间了")),"其他类型提醒沿用原有逻辑");
@@ -180,13 +180,13 @@ fn health_entering_fullscreen_clears_active_and_queued_popups_only(){
 }
 
 #[test]
-fn health_fullscreen_with_hide_disabled_keeps_normal_reminders(){
+fn health_fullscreen_with_compaction_disabled_keeps_normal_reminders(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.settings.hide_fullscreen=false;h.fullscreen=true;h.frame(vec![]);
+    h.app.settings.compact_fullscreen=false;h.fullscreen=true;h.frame(vec![]);
     h.app.settings.lunch_rest=false;h.app.settings.water_start=0;h.app.settings.water_end=0;
     h.t+=61.0*60.0;h.cmds.clear();h.frame(vec![]);
     assert!(h.app.notice.as_ref().is_some_and(|a|a.health().is_some()));
-    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(..))),"关闭全屏隐藏时仍正常提醒");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Notify(..))),"关闭全屏收起时仍正常提醒");
 }
 
 #[test]

@@ -347,7 +347,7 @@ impl App {
     }
 
     pub(crate) fn health_badges(&self)->Vec<HealthReminder> {
-        if !self.settings.notifications || self.fullscreen_hidden || !self.module_on(crate::app::WATER_PAGE){return Vec::new();}
+        if !self.settings.notifications || self.fullscreen_compact || !self.module_on(crate::app::WATER_PAGE){return Vec::new();}
         HealthReminder::ALL.into_iter().filter(|kind|self.health_pending[*kind as usize]
             && (match kind {HealthReminder::Water=>self.water.remind,HealthReminder::Sit=>self.settings.sit_remind})
             && (self.open || !self.notice.as_ref().is_some_and(|a|a.health()==Some(*kind)))).collect()
@@ -499,7 +499,7 @@ impl App {
             self.history.push_front(Alert { source: AlertSource::Internal, ..a.clone() });
         }
         self.history.truncate(50);
-        if self.fullscreen_hidden && a.health().is_some(){return;}
+        if self.fullscreen_compact && a.health().is_some(){return;}
         if self.settings.notifications {
             const MAX_PENDING_ALERTS: usize = 8;
             if system && a.source==AlertSource::Internal && self.settings.system_notify {
@@ -636,18 +636,22 @@ impl App {
     pub(crate) fn tick_alerts(&mut self) {
         self.pending_messengers.retain(|u|u.source.enabled(&self.settings) && (u.source.adapter().capture!=crate::messenger::Capture::SystemToast
             || self.notification_apps.items.iter().any(|(key,_,on)|key==u.source.adapter().notification_id && *on)));
+        if self.fullscreen_compact {
+            // 历史记录和待处理提醒另行保存。横幅不能撑开细线，也不能在退出全屏时补弹。
+            self.alerts.clear();
+            self.notice = None;
+            self.hud_notice = None;
+            self.pending.retain(|cmd|!matches!(cmd,Cmd::Notify(title,..)if HealthReminder::ALL.into_iter().any(|kind|title==kind.title())));
+            return;
+        }
         let allowed=|a:&Alert|match &a.source {
-            AlertSource::Internal=>!self.fullscreen_hidden || a.health().is_none(),
-            AlertSource::MailCode(..)=>!self.fullscreen_hidden,
+            AlertSource::Internal | AlertSource::MailCode(..)=>true,
             AlertSource::Messenger(client)=>client.enabled(&self.settings),
             AlertSource::External(id)=>self.settings.read_notifications && crate::messenger::NotificationFilter::for_settings(&self.settings).allows(id) && self.settings.notifications && !crate::messenger::suppresses_toast(&a.title,id,crate::messenger::toast_suppression(&self.settings)) && self.notification_apps.items.iter().any(|(key,_,on)|key==id && *on),
         };
         self.alerts.retain(&allowed);
         if self.notice.as_ref().is_some_and(|a|!allowed(a)){self.notice=None;}
         if self.hud_notice.as_ref().is_some_and(|a|!allowed(a)){self.hud_notice=None;}
-        if self.fullscreen_hidden {
-            self.pending.retain(|cmd|!matches!(cmd,Cmd::Notify(title,..)if HealthReminder::ALL.into_iter().any(|kind|title==kind.title())));
-        }
         if !self.settings.notification_preview {
             for a in self.alerts.iter_mut().chain(self.notice.iter_mut()).chain(self.hud_notice.iter_mut()) {
                 if matches!(&a.source,AlertSource::External(_)){a.body=crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into();}
@@ -1288,8 +1292,8 @@ impl App {
         self.settings_editing=false;
         match self.settings_category {
             0=>{
-                let choices=[(crate::tr!("吉祥物", "Mascot"),self.settings.pet),(crate::tr!("极简刘海", "Minimal Mode"),self.settings.minimal),(crate::tr!("系统提示", "System Alerts"),self.settings.system_hud),(crate::tr!("全屏隐藏", "Hide in Full Screen"),self.settings.hide_fullscreen)];
-                for (i,(name,on)) in choices.iter().enumerate(){let x=42.0+(i%2) as f32*169.0;let y=57.0+(i/2) as f32*27.0;let text=format!("{}  {}",name,if *on{crate::tr!("开", "On")}else{crate::tr!("关", "Off")});if setting_button(c,x,y,158.0,&text,*on,&format!("general-{i}")){match i{0=>self.set_pet(!self.settings.pet),1=>self.set_minimal(!self.settings.minimal),2=>self.settings.system_hud=!self.settings.system_hud,_=>self.settings.hide_fullscreen=!self.settings.hide_fullscreen}}}
+                let choices=[(crate::tr!("吉祥物", "Mascot"),self.settings.pet),(crate::tr!("极简刘海", "Minimal Mode"),self.settings.minimal),(crate::tr!("系统提示", "System Alerts"),self.settings.system_hud),(crate::tr!("全屏收起", "Compact in Full Screen"),self.settings.compact_fullscreen)];
+                for (i,(name,on)) in choices.iter().enumerate(){let x=42.0+(i%2) as f32*169.0;let y=57.0+(i/2) as f32*27.0;let text=format!("{}  {}",name,if *on{crate::tr!("开", "On")}else{crate::tr!("关", "Off")});if setting_button(c,x,y,158.0,&text,*on,&format!("general-{i}")){match i{0=>self.set_pet(!self.settings.pet),1=>self.set_minimal(!self.settings.minimal),2=>self.settings.system_hud=!self.settings.system_hud,_=>self.settings.compact_fullscreen=!self.settings.compact_fullscreen}}}
                 c.text(42.0,116.0,crate::tr!("岛仔收起时常驻；极简模式保留细线", "Minimal mode shows a thin line when collapsed."),10.5,W::Regular,theme::GRAY,H::Left);
             }
             1 if self.health_time=>self.health_time_page(c),
@@ -2814,7 +2818,7 @@ impl App {
                             setting_row(ui,crate::tr!("登录时启动", "Launch at Login"),"", &mut a);
                             if a!=enabled{self.pending.push(Cmd::SetAutostart(a));}
                             ui.separator();
-                            setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen);
+                            setting_row(ui,crate::tr!("全屏时收为细线", "Compact in Full Screen"),crate::tr!("鼠标移到细线上即可展开，移开后收回。全屏时健康提醒保持静默。", "Hover over the line to expand. Move away to collapse. Health alerts stay quiet."),&mut self.settings.compact_fullscreen);
                         });
                         settings_card(ui, |ui| {
                             use crate::model::ExpandSpeed;

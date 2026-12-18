@@ -585,24 +585,25 @@ mod tests {
         assert!(run(Command::new("/usr/bin/ditto")
             .arg(home.join("fixture.app"))
             .arg(&installed)));
+        let previous = field(&installed, "CFBundleVersion").unwrap();
         let stage = if std::env::var_os("DAOZAI_USE_PUBLIC_RELEASE").is_some() {
-            let pkg = super::super::check("0.6.80")
+            let pkg = super::super::check(&previous)
                 .unwrap()
                 .unwrap()
                 .package
                 .unwrap();
             assert_eq!(pkg.version, CURRENT);
-            prepare_at(&pkg, &AtomicU64::default(), &installed, "0.6.80").unwrap()
+            prepare_at(&pkg, &AtomicU64::default(), &installed, &previous).unwrap()
         } else {
             let metadata: serde_json::Value =
                 serde_json::from_slice(&fs::read(home.join("metadata.json")).unwrap()).unwrap();
-            let pkg = super::super::release_info(&metadata, "0.6.80")
+            let pkg = super::super::release_info(&metadata, &previous)
                 .unwrap()
                 .unwrap()
                 .package
                 .unwrap();
             assert_eq!(pkg.version, CURRENT);
-            stage_update(&pkg, &installed, "0.6.80", |file| {
+            stage_update(&pkg, &installed, &previous, |file| {
                 copy_verified(
                     &pkg,
                     fs::File::open(home.join("release.dmg")).unwrap(),

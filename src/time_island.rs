@@ -145,7 +145,6 @@ impl App {
             && self.module_on(crate::app::TIME_ISLAND_PAGE)
             && self.page == crate::app::TIME_ISLAND_PAGE
             && c.live
-            && !env.fullscreen_hidden
             && !env.screen_locked;
         let state = &mut self.time_island;
         let agenda = state.agenda.as_ref().unwrap();

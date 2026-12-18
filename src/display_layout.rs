@@ -460,8 +460,8 @@ mod tests {
     }
 }
 
-/// 只有岛仔所在屏幕的前台全屏窗口才触发隐藏。
-pub fn hide_for_fullscreen(enabled:bool,fullscreen:Option<Bounds>,island:Option<Bounds>)->bool {
+/// 只有岛仔所在屏幕的全屏窗口才触发收起。
+pub fn compact_for_fullscreen(enabled:bool,fullscreen:Option<Bounds>,island:Option<Bounds>)->bool {
     enabled && fullscreen.is_some() && fullscreen==island
 }
 
@@ -472,9 +472,9 @@ pub struct Fullscreen {
 }
 
 impl Fullscreen {
-    pub fn hides_island(self, settings: &crate::model::Settings, island: Option<Bounds>, dragging: bool) -> bool {
-        let enabled = (settings.hide_fullscreen && !dragging) || (settings.fullscreen_game_guard && self.game);
-        hide_for_fullscreen(enabled, Some(self.monitor), island)
+    pub fn compacts_island(self, settings: &crate::model::Settings, island: Option<Bounds>, dragging: bool) -> bool {
+        let enabled = (settings.compact_fullscreen && !dragging) || (settings.fullscreen_game_guard && self.game);
+        compact_for_fullscreen(enabled, Some(self.monitor), island)
     }
 }
 
@@ -487,12 +487,12 @@ mod fullscreen_tests {
         let other = Bounds { left: 1920, right: 3840, ..monitor };
         for hide in [false, true] {
             for guard in [false, true] {
-                let settings = crate::model::Settings { hide_fullscreen: hide, fullscreen_game_guard: guard, ..Default::default() };
+                let settings = crate::model::Settings { compact_fullscreen: hide, fullscreen_game_guard: guard, ..Default::default() };
                 for game in [false, true] {
                     let activity = Fullscreen { monitor, game };
-                    assert_eq!(activity.hides_island(&settings, Some(monitor), false), hide || guard && game);
-                    assert_eq!(activity.hides_island(&settings, Some(monitor), true), guard && game);
-                    assert!(!activity.hides_island(&settings, Some(other), false));
+                    assert_eq!(activity.compacts_island(&settings, Some(monitor), false), hide || guard && game);
+                    assert_eq!(activity.compacts_island(&settings, Some(monitor), true), guard && game);
+                    assert!(!activity.compacts_island(&settings, Some(other), false));
                 }
             }
         }
@@ -501,14 +501,14 @@ mod fullscreen_tests {
     fn fullscreen_on_another_monitor_keeps_island_visible(){
         let primary=Bounds{left:0,top:0,right:1920,bottom:1080};
         for secondary in [Bounds{left:-2560,top:0,right:0,bottom:1440},Bounds{left:1920,top:-200,right:4480,bottom:1240},Bounds{left:0,top:-1440,right:2560,bottom:0}] {
-            assert!(!hide_for_fullscreen(true,Some(secondary),Some(primary)));
-            assert!(!hide_for_fullscreen(true,Some(primary),Some(secondary)));
-            assert!(hide_for_fullscreen(true,Some(secondary),Some(secondary)));
+            assert!(!compact_for_fullscreen(true,Some(secondary),Some(primary)));
+            assert!(!compact_for_fullscreen(true,Some(primary),Some(secondary)));
+            assert!(compact_for_fullscreen(true,Some(secondary),Some(secondary)));
         }
-        assert!(hide_for_fullscreen(true,Some(primary),Some(primary)));
-        assert!(!hide_for_fullscreen(false,Some(primary),Some(primary)));
-        assert!(!hide_for_fullscreen(true,None,Some(primary)));
-        assert!(!hide_for_fullscreen(true,None,None));
-        assert!(!hide_for_fullscreen(true,Some(primary),None));
+        assert!(compact_for_fullscreen(true,Some(primary),Some(primary)));
+        assert!(!compact_for_fullscreen(false,Some(primary),Some(primary)));
+        assert!(!compact_for_fullscreen(true,None,Some(primary)));
+        assert!(!compact_for_fullscreen(true,None,None));
+        assert!(!compact_for_fullscreen(true,Some(primary),None));
     }
 }

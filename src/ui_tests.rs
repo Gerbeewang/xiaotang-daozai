@@ -1837,7 +1837,7 @@ impl H {
             idle_seconds:self.system_idle,
             screen_locked:self.screen_locked,
             island_hotkey_pressed: std::mem::take(&mut self.island_hotkey_pressed),
-            fullscreen_hidden:self.fullscreen && activity.hides_island(&self.app.settings, Some(monitor), false),
+            fullscreen_compact:self.fullscreen && activity.compacts_island(&self.app.settings, Some(monitor), false),
             browser_at_top:self.browser_at_top,
             ..Default::default()
         };
@@ -3183,22 +3183,87 @@ fn fullscreen_preferences_round_trip_independently() {
     for hide in [false, true] {
         std::fs::write(&path, format!("hide_fullscreen={}\n", hide as u8)).unwrap();
         let mut settings = crate::model::Settings::load();
-        assert_eq!(settings.hide_fullscreen, hide);
+        assert_eq!(settings.compact_fullscreen, hide);
         assert!(settings.fullscreen_game_guard);
         for guard in [false, true] {
             settings.fullscreen_game_guard = guard;
             settings.save();
             let saved = crate::model::Settings::load();
-            assert_eq!((saved.hide_fullscreen, saved.fullscreen_game_guard), (hide, guard));
+            assert_eq!((saved.compact_fullscreen, saved.fullscreen_game_guard), (hide, guard));
         }
     }
+}
+
+#[test]
+fn fullscreen_strip_is_visible_and_reopens_on_contact_at_every_edge() {
+    use crate::model::{Dock, IslandShape};
+    use crate::app::{BAR_H_MIN, BAR_W_MIN};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for dock in [Dock::Top, Dock::Bottom, Dock::Left, Dock::Right] {
+        for shape in [IslandShape::Notch, IslandShape::Pill] {
+            let mut h = H::new();
+            h.app.settings.dock = dock;
+            h.app.settings.island_shape = shape;
+            h.fullscreen = true;
+            h.frame(vec![]);
+            let strip = h.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.rect.is_positive() => Some(r.rect),
+                _ => None,
+            }).expect("应画出有描边的细线");
+            let size = if dock.is_side() { Vec2::new(BAR_H_MIN, BAR_W_MIN) } else { Vec2::new(BAR_W_MIN, BAR_H_MIN) };
+            assert_eq!(strip.size(), size);
+            assert!(h.hit.contains_rect(strip) && h.region.contains_rect(strip));
+            let outside = Pos2::new(WIN_W - 1., WIN_H - 1.);
+            for _ in 0..2 {
+                // 收起时原生窗口允许穿透，没有 PointerMoved 也应使用全局光标。
+                h.cursor = Some(strip.center());
+                h.frame(vec![]);
+                assert!(h.app.open, "{dock:?} {shape:?} 接触细线应立即展开");
+                let panel = h.hit.center();
+                h.hover(panel, 0.7);
+                assert!(h.app.open && h.app.progress() > 0.98);
+                h.hover(outside, 1.);
+                assert!(!h.app.open && h.hit.contains(strip.center()));
+                assert!(h.hit.width().min(h.hit.height()) < 16.);
+            }
+        }
+    }
+}
+
+#[test]
+fn fullscreen_strip_overrides_lyrics_and_alerts_then_restores_preferences() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.island_lyrics = true;
+    h.app.settings.pet = true;
+    h.media = crate::smtc::NowPlaying {
+        title: "Track".into(), artist: "Artist".into(), playing: true, duration: 120.,
+        playback_type: crate::smtc::MediaKind::Music, ..Default::default()
+    };
+    let outside = Pos2::new(0., WIN_H - 1.);
+    h.hover(outside, 1.);
+    let normal = h.hit;
+    assert!(normal.width() >= crate::app::LYRIC_BAR_W);
+    h.hover(normal.center(), 0.7);
+    assert!(h.app.open);
+    h.fullscreen = true;
+    h.app.alert("系统音量", "50%", 5, false);
+    h.app.notification_bell_until = h.t + 3.;
+    h.frame(vec![]);
+    assert!(!h.app.open && h.app.notice.is_none() && h.hit.height() < 10.);
+    assert!(h.app.settings.island_lyrics && h.app.settings.pet && !h.app.settings.minimal);
+    h.hover(outside, 0.5);
+    h.fullscreen = false;
+    h.frame(vec![]);
+    assert!(h.hit.min.distance(normal.min) < 0.1 && h.hit.max.distance(normal.max) < 0.1);
+    assert!(h.app.pet_enabled());
 }
 
 #[test]
 fn fullscreen_hover_stays_closed_until_the_pointer_reenters() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = H::new();
-    h.app.settings.hide_fullscreen = false;
+    h.app.settings.compact_fullscreen = false;
     h.fullscreen = true;
     let island = Pos2::new(WIN_W / 2.0, 12.0);
     h.hover(island, 0.8);
@@ -3208,7 +3273,7 @@ fn fullscreen_hover_stays_closed_until_the_pointer_reenters() {
     assert!(!h.app.open, "进入全屏应立即收起已展开的岛仔");
     h.hover(island, 0.8);
     h.click(island);
-    assert!(!h.app.open, "鼠标停在隐藏的岛上不能触发展开");
+    assert!(!h.app.open, "鼠标停在细线外不能触发展开");
     h.fullscreen = false;
     h.hover(island, 0.8);
     assert!(!h.app.open, "切出时不能沿用游戏里的悬停");
@@ -3395,7 +3460,7 @@ fn island_hotkey_respects_fullscreen_and_lock() {
     for game in [false, true] {
         h.fullscreen = true;
         h.fullscreen_game = game;
-        h.app.settings.hide_fullscreen = !game;
+        h.app.settings.compact_fullscreen = !game;
         h.island_hotkey_pressed = true;
         h.frame(vec![]);
         assert!(!h.app.open);
@@ -9101,7 +9166,7 @@ fn general_settings_controls_fit_when_resizing_to_minimum_width() {
         let header_tab = 8;
         for (tab,labels) in [
             (header_tab,vec!["打开","已开启"]),
-            (0,vec!["登录时启动","全屏时隐藏","展开速度"]),
+            (0,vec!["登录时启动","全屏时收为细线","展开速度"]),
             (6,vec!["提醒总开关","仅岛上","加系统通知","通知和声音","系统状态"]),
             (crate::extras::SETTINGS_TAB_APPEARANCE,vec!["经典","奶油","毛玻璃·浅","毛玻璃·深","悬浮云","恢复默认"]),
             (crate::extras::SETTINGS_TAB_POSITION,vec!["跟随主屏","恢复居中","菜单栏适配"]),

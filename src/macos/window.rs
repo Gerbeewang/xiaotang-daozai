@@ -10,10 +10,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::msg_send_id;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen, NSWindow,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationPresentationOptions, NSEvent, NSScreen, NSWindow,
     NSWindowCollectionBehavior, NSWindowLevel, NSWorkspace,
 };
-use objc2_foundation::{MainThreadMarker, NSPoint, NSSize, NSString};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSProcessInfo, NSSize, NSString};
 
 use crate::display_layout::{Bounds, Display};
 use crate::model::Dock;
@@ -156,8 +156,6 @@ pub struct Window {
     passthrough: bool,
     /// 当前是否允许成为焦点窗口。
     key_capable: bool,
-    /// 当前窗口层级是否已高于菜单栏。
-    above_menu_bar: bool,
     /// 上一次定位用到的参数，避免每帧重复设置窗口位置。
     placed: Option<(i32, i32, i32, i32)>,
 }
@@ -180,15 +178,17 @@ impl Window {
             window.setHasShadow(false);
             window.setOpaque(false);
             window.setIgnoresMouseEvents(true);
-            // 出现在所有桌面、不参与窗口切换、不被全屏应用遮挡。
-            window.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::FullScreenAuxiliary
-                    | NSWindowCollectionBehavior::IgnoresCycle
-                    | NSWindowCollectionBehavior::Stationary,
-            );
+            window.setHidesOnDeactivate(false);
+            let mut behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::Stationary;
+            if NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 13 {
+                behavior |= NSWindowCollectionBehavior::CanJoinAllApplications;
+            }
+            window.setCollectionBehavior(behavior);
             KEY_CAPABLE.store(false, Ordering::Relaxed);
-            Some(Self { window, passthrough: true, key_capable: false, above_menu_bar: false, placed: None })
+            Some(Self { window, passthrough: true, key_capable: false, placed: None })
         }
     }
 
@@ -222,26 +222,33 @@ impl Window {
         let Some((x, y)) = origin else { return false };
         let (w, h) = ((canvas.0 * scale).round() as i32, (canvas.1 * scale).round() as i32);
         let (x, y, w, h) = (x, y, w.max(1), h.max(1));
-        if self.placed != Some((x, y, w, h)) {
-            let height = main_screen_height();
+        // 切换 Space 时，系统可能自行移动窗口而不改变上次请求的坐标。
+        let height = main_screen_height();
+        let origin = NSPoint::new(f64::from(x), height - f64::from(y + h));
+        let actual = self.window.frame().origin;
+        if self.placed != Some((x, y, w, h))
+            || (actual.x - origin.x).abs() >= 1.0 || (actual.y - origin.y).abs() >= 1.0
+        {
             // SAFETY: 窗口由 `self.window` 持有；这里只改窗口的几何。
             unsafe {
                 self.window.setContentSize(NSSize::new(f64::from(w), f64::from(h)));
                 // AppKit 的原点在左下角：窗口底边 y = 屏幕高 - 顶边 y - 窗口高。
-                self.window.setFrameOrigin(NSPoint::new(f64::from(x), height - f64::from(y + h)));
+                self.window.setFrameOrigin(origin);
             }
             self.placed = Some((x, y, w, h));
         }
         true
     }
 
-    /// 设置岛是否压在菜单栏之上。
-    ///
-    /// AppKit 默认把窗口约束在屏幕的可见区域内（菜单栏下方）；只有层级高于菜单栏的窗口才能停在屏幕顶边。
-    pub fn set_above_menu_bar(&mut self, above: bool) {
-        if self.above_menu_bar != above {
-            self.above_menu_bar = above;
-            self.window.setLevel(if above { MENU_BAR_LEVEL + 1 } else { ISLAND_LEVEL });
+    /// 全屏视频可能使用浮动层。只在目标屏幕全屏时抬高，切回桌面立即恢复。
+    pub fn set_overlay_level(&mut self, above_menu: bool, fullscreen: Option<Fullscreen>) {
+        let normal = if above_menu { MENU_BAR_LEVEL + 1 } else { ISLAND_LEVEL };
+        let level = fullscreen.map_or(normal, |f| (f.layer + 1).max(MENU_BAR_LEVEL + 1));
+        // SAFETY: 只在主线程读取本窗口的层级。
+        if unsafe { self.window.level() } != level {
+            self.window.setLevel(level);
+            // AppKit 会随窗口层级和 Space 重新约束位置。
+            self.placed = None;
         }
     }
 
@@ -290,17 +297,13 @@ impl Window {
         unsafe { self.window.resignKeyWindow() };
     }
 
-    /// 显示或隐藏窗口。
-    pub fn set_visible(&self, visible: bool) {
-        if self.window.isVisible() == visible {
-            return;
-        }
-        if visible {
-            // SAFETY: 把窗口提到前台显示，不改变焦点状态。
-            unsafe { self.window.orderFrontRegardless() };
-        } else {
-            // SAFETY: 隐藏窗口。
-            unsafe { self.window.orderOut(None) };
+    /// 切换全屏空间时仍保留窗口，不激活应用、不抢键盘焦点。
+    pub fn ensure_visible(&self) {
+        // SAFETY: 只在主线程操作由 self 持有的窗口。
+        unsafe {
+            if !self.window.isVisible() || !self.window.isOnActiveSpace() {
+                self.window.orderFrontRegardless();
+            }
         }
     }
 }
@@ -322,11 +325,73 @@ pub fn primary_button_down() -> bool {
 
 // ---------------------------------------------------------------- 前台窗口
 
-/// 前台应用的全屏窗口；用来让岛在全屏时让开。
+/// 全屏窗口的位置与层级。停靠时避开摄像头，不跟着自动弹出的菜单栏上下跳动。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fullscreen {
     pub monitor: Bounds,
-    /// macOS 没有游戏防误触的概念，恒为 false。
-    pub game: bool,
+    safe_top: i32,
+    layer: NSWindowLevel,
+}
+
+impl Fullscreen {
+    pub fn dock_bounds(self) -> Bounds {
+        Bounds { top: self.monitor.top + self.safe_top, ..self.monitor }
+    }
+}
+
+/// 枚举所有窗口比读取鼠标位置昂贵，不能随动画帧率反复查询。
+#[derive(Default)]
+pub struct FullscreenProbe {
+    monitor: Option<Bounds>,
+    checked: crate::poll_clock::PollClock,
+    current: Option<Fullscreen>,
+}
+
+impl FullscreenProbe {
+    pub fn current(&self) -> Option<Fullscreen> { self.current }
+
+    pub fn sample(&mut self, display: Option<&Display>) -> Option<Fullscreen> {
+        let monitor = display.map(|d| d.bounds);
+        if self.monitor != monitor {
+            self.monitor = monitor;
+            self.current = None;
+        } else if !self.checked.ready(std::time::Duration::from_millis(200)) {
+            return self.current;
+        }
+        self.checked = crate::poll_clock::PollClock::now();
+        let display = display?;
+        // 系统短时无法提供窗口列表时沿用同屏上次读数。
+        if let Some(windows) = window_infos() {
+            let safe_top = camera_inset(display.bounds);
+            // SAFETY: 主线程只读系统的展示模式和公开的应用信息，无需辅助功能权限。
+            let front = unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() }
+                .map(|app| i64::from(unsafe { app.processIdentifier() }));
+            let presentation = unsafe { NSApplication::sharedApplication(mtm()).currentSystemPresentationOptions() };
+            let menu_top = if presentation.contains(NSApplicationPresentationOptions::NSApplicationPresentationFullScreen) {
+                display.work.top
+            } else { display.bounds.top };
+            let layer = fullscreen_layer(&windows, display.bounds, safe_top, menu_top, front,
+                i64::from(std::process::id()), |pid| unsafe {
+                    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid as _)
+                        .is_some_and(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+                });
+            self.current = layer.map(|layer| Fullscreen { monitor: display.bounds, safe_top, layer });
+        }
+        self.current
+    }
+}
+
+fn camera_inset(bounds: Bounds) -> i32 {
+    if NSProcessInfo::processInfo().operatingSystemVersion().majorVersion < 12 {
+        return 0;
+    }
+    let height = main_screen_height();
+    NSScreen::screens(mtm()).iter().find_map(|screen| {
+        let frame = screen.frame();
+        let top = (height - frame.origin.y - frame.size.height).round() as i32;
+        (frame.origin.x.round() as i32 == bounds.left && top == bounds.top)
+            .then(|| unsafe { screen.safeAreaInsets() }.top.ceil() as i32)
+    }).unwrap_or(0)
 }
 
 struct WindowInfo {
@@ -336,32 +401,35 @@ struct WindowInfo {
 }
 
 /// 读当前屏幕上所有窗口的归属、层级与范围（CoreGraphics 的坐标系是左上角原点）。
-fn window_infos() -> Vec<WindowInfo> {
+fn window_infos() -> Option<Vec<WindowInfo>> {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::number::CFNumber;
     use core_foundation::string::CFString;
     use core_graphics::geometry::CGRect;
     use core_graphics::window::{
-        copy_window_info, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+        copy_window_info, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
         kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
     };
 
     let option = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
-    let Some(list) = copy_window_info(option, 0) else { return Vec::new() };
+    let list = copy_window_info(option, 0)?;
     let mut out = Vec::new();
     for item in list.iter() {
         // SAFETY: 窗口列表里的每一项都是 CFDictionary；下面只按键取值，不改动它们。
         let dict: CFDictionary<CFString, CFType> =
             unsafe { CFDictionary::wrap_under_get_rule(*item as *const _) };
-        let number = |key: *const _| -> Option<i64> {
+        let number = |key: *const _| -> Option<CFNumber> {
             let key = unsafe { CFString::wrap_under_get_rule(key as *const _) };
             let value = dict.find(&key)?;
             let number = unsafe { CFNumber::wrap_under_get_rule(value.as_CFTypeRef() as *const _) };
-            number.to_i64()
+            Some(number)
         };
-        let Some(owner) = number(unsafe { kCGWindowOwnerPID }) else { continue };
-        let layer = number(unsafe { kCGWindowLayer }).unwrap_or(-1);
+        let Some(layer) = number(unsafe { kCGWindowLayer }).and_then(|n| n.to_i64()) else { continue };
+        // 桌面壁纸、屏保和系统保护层都不是应用全屏窗口。
+        if !(0..999).contains(&layer)
+            || number(unsafe { kCGWindowAlpha }).and_then(|n| n.to_f64()) == Some(0.0) { continue; }
+        let Some(owner) = number(unsafe { kCGWindowOwnerPID }).and_then(|n| n.to_i64()) else { continue };
         let key = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds as *const _) };
         let Some(value) = dict.find(&key) else { continue };
         // `kCGWindowBounds` 的值是一份描述矩形的字典，用系统函数还原成 CGRect。
@@ -372,29 +440,37 @@ fn window_infos() -> Vec<WindowInfo> {
         let (w, h) = (rect.size.width, rect.size.height);
         out.push(WindowInfo { owner, layer, bounds: (x, y, w, h) });
     }
-    out
+    Some(out)
 }
 
-/// 窗口是否盖满整块屏幕（留 2 点容差）。
-fn covers(rect: (f64, f64, f64, f64), bounds: Bounds) -> bool {
-    let tolerance = 2.0;
-    let (x, y, w, h) = rect;
-    (x - f64::from(bounds.left)).abs() <= tolerance
-        && (y - f64::from(bounds.top)).abs() <= tolerance
-        && (w - f64::from(bounds.right - bounds.left)).abs() <= tolerance
-        && (h - f64::from(bounds.bottom - bounds.top)).abs() <= tolerance
-}
-
-/// 前台应用是否有窗口盖满 `island` 所在的屏幕。
-pub fn fullscreen_on(island: Bounds) -> Option<Fullscreen> {
-    // SAFETY: 只读取前台应用的进程号。
-    let front = unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() }?;
-    let pid = i64::from(unsafe { front.processIdentifier() });
-    let own = i64::from(std::process::id());
-    let found = window_infos().into_iter().any(|window| {
-        window.owner != own && window.owner == pid && window.layer == 0 && covers(window.bounds, island)
-    });
-    found.then_some(Fullscreen { monitor: island, game: false })
+/// 按前后顺序检查当前 Space 的窗口。全屏视频可以由另一进程展示，键盘焦点也可能在另一台显示器上。
+fn fullscreen_layer(
+    windows: &[WindowInfo], screen: Bounds, safe_top: i32, menu_top: i32,
+    front: Option<i64>, own: i64, regular_app: impl Fn(i64) -> bool,
+) -> Option<NSWindowLevel> {
+    let close = |a: f64, b: i32| (a - f64::from(b)).abs() <= 2.0;
+    for window in windows {
+        if window.owner == own { continue; }
+        let (x, y, w, h) = window.bounds;
+        let foreground = Some(window.owner) == front;
+        let covers = close(x, screen.left) && close(x + w, screen.right)
+            && close(y + h, screen.bottom)
+            && (close(y, screen.top) || close(y, screen.top + safe_top)
+                || foreground && close(y, menu_top));
+        if covers && (foreground || regular_app(window.owner)) {
+            return Some(window.layer as NSWindowLevel);
+        }
+        // 不把前台普通窗口背后的无边框应用当作当前全屏，也不让小工具栏遮掉检测。
+        if foreground && window.layer == 0
+            && w > f64::from(screen.right - screen.left) * 0.5
+            && h > f64::from(screen.bottom - screen.top) * 0.5
+            && (x..x + w).contains(&(f64::from(screen.left + screen.right) * 0.5))
+            && (y..y + h).contains(&(f64::from(screen.top + screen.bottom) * 0.5))
+        {
+            return None;
+        }
+    }
+    None
 }
 
 /// 仅激活持有相同数据目录的实例，避免把当前进程或隔离的测试实例带到前台。
@@ -451,4 +527,42 @@ pub fn egui_monitor_origin() -> Option<egui::Pos2> {
         frame.origin.x as f32,
         (height - frame.origin.y - frame.size.height) as f32,
     ))
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::*;
+
+    const SCREEN: Bounds = Bounds { left: -1440, top: -40, right: 0, bottom: 860 };
+    fn window(owner: i64, layer: i64, top: f64, bottom: f64) -> WindowInfo {
+        WindowInfo { owner, layer, bounds: (-1440.0, top, 1440.0, bottom - top) }
+    }
+    fn layer(windows: &[WindowInfo]) -> Option<NSWindowLevel> {
+        fullscreen_layer(windows, SCREEN, 32, SCREEN.top, Some(1), 2, |pid| pid == 3)
+    }
+
+    #[test]
+    fn fullscreen_native_video_and_secondary_display() {
+        assert_eq!(layer(&[window(1, 0, -40., 860.)]), Some(0));
+        assert_eq!(layer(&[window(1, 25, -41., 861.)]), Some(25));
+        // 小浮层、岛仔自己的窗口和另一屏的活动窗口不影响全屏视频。
+        let other_screen = WindowInfo { owner: 1, layer: 0, bounds: (0., 0., 1920., 1080.) };
+        assert_eq!(layer(&[other_screen, window(2, 25, -40., 860.), window(1, 8, 0., 50.),
+            window(3, 3, -40., 860.)]), Some(3));
+        assert_eq!(layer(&[window(3, 0, -40., 860.)]), Some(0));
+    }
+
+    #[test]
+    fn fullscreen_avoids_notch_and_distinguishes_the_work_area() {
+        assert_eq!(layer(&[window(1, 0, -8., 860.)]), Some(0));
+        let full = Fullscreen { monitor: SCREEN, safe_top: 32, layer: 0 };
+        assert_eq!(full.dock_bounds(), Bounds { top: -8, ..SCREEN });
+        assert_eq!(layer(&[window(1, 0, -8., 803.)]), None);
+        assert_eq!(layer(&[window(1, 0, -16., 860.)]), None);
+        assert_eq!(fullscreen_layer(&[window(1, 0, -16., 860.)], SCREEN, 0, -16, Some(1), 2, |_| false), Some(0));
+        assert_eq!(layer(&[window(2, 0, -40., 860.), window(4, 0, -40., 860.)]), None);
+        assert_eq!(layer(&[window(1, 0, 20., 800.), window(3, 0, -40., 860.)]), None);
+        let split = WindowInfo { owner: 1, layer: 0, bounds: (-1440., -40., 720., 900.) };
+        assert_eq!(layer(&[split]), None);
+    }
 }

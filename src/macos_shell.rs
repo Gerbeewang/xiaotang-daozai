@@ -77,7 +77,7 @@ pub struct Shell {
     shelf_motion: Vec<egui::Event>,
     tray: Option<tray::Tray>,
     autostart: (daozai::model::AutostartState, PollClock),
-    hidden: bool,
+    fullscreen_probe: window::FullscreenProbe,
     locked: bool,
     cursor_poll: PollClock,
     state_at: PollClock,
@@ -85,6 +85,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // winit 启动事件循环时可能将没有应用包的进程重置为普通应用。
+        // 在创建岛体时再设为附件，避免被隔离在全屏 Space 之外。
+        window::set_accessory();
         diagnostics::graphics(cc);
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
@@ -161,7 +164,7 @@ impl Shell {
             shelf_motion: Vec::new(),
             tray,
             autostart: (tray::autostart_status(), PollClock::default()),
-            hidden: false,
+            fullscreen_probe: Default::default(),
             locked: false,
             cursor_poll: PollClock::default(),
             state_at: PollClock::default(),
@@ -276,7 +279,7 @@ impl Shell {
         false
     }
 
-    fn env(&mut self, ctx: &egui::Context, bounds: Option<daozai::display_layout::Bounds>, scale: f32) -> Env {
+    fn env(&mut self, ctx: &egui::Context, bounds: Option<daozai::display_layout::Bounds>, scale: f32, fullscreen_compact: bool) -> Env {
         if let Some((source, rx)) = &self.music_volume_rx {
             if let Ok(success) = rx.try_recv() {
                 if !success && self.media.lock().is_ok_and(|media| media.source == *source) {
@@ -342,7 +345,7 @@ impl Shell {
             idle_seconds: system::idle_seconds(),
             screen_locked: self.locked,
             recording: false,
-            fullscreen_hidden: self.hidden,
+            fullscreen_compact,
             island_hotkey_pressed: false,
             browser_at_top: None,
             media: self.media.lock().map(|m| m.clone()).unwrap_or_default(),
@@ -446,14 +449,24 @@ impl eframe::App for Shell {
         if let Some(display) = &display {
             self.interaction_interval = display.interaction_interval();
         }
-        let bounds = display.map(|d| d.dock_bounds(self.app.settings.dock, self.app.settings.avoids_top_bar()));
-        if !self.placed || refresh || self.placement_scale != scale || self.placement_key != placement_key {
+        let previous_fullscreen = self.fullscreen_probe.current();
+        let fullscreen = self.fullscreen_probe.sample(display.as_ref());
+        let fullscreen_compact = fullscreen.is_some_and(|f| {
+            daozai::display_layout::Fullscreen { monitor: f.monitor, game: false }
+                .compacts_island(&self.app.settings, display.as_ref().map(|d| d.bounds), self.app.dragging_position())
+        });
+        let bounds = display.map(|d| match fullscreen {
+            Some(full) => full.dock_bounds(),
+            None => d.dock_bounds(self.app.settings.dock, self.app.settings.avoids_top_bar()),
+        });
+        if !self.placed || refresh || self.placement_scale != scale || self.placement_key != placement_key
+            || fullscreen != previous_fullscreen
+        {
             self.placement_scale = scale;
             self.placement_key = placement_key;
             let placed = match (&mut self.native, bounds) {
                 (Some(native), Some(bounds)) => {
-                    // 关闭「避开顶栏」时岛压在菜单栏上，层级要跟着抬高，否则会被推回菜单栏下方。
-                    native.set_above_menu_bar(!self.app.settings.avoids_top_bar());
+                    native.set_overlay_level(!self.app.settings.avoids_top_bar(), fullscreen);
                     native.place(bounds, offset, self.app.settings.dock, self.horizontal_width, scale)
                 }
                 _ => false,
@@ -462,9 +475,6 @@ impl eframe::App for Shell {
                 if !self.placed {
                     diagnostics::startup("目标屏幕定位完成，已请求显示");
                     self.placed = true;
-                    if let Some(native) = &self.native {
-                        native.set_visible(true);
-                    }
                 }
             } else if self.t0.elapsed() >= Duration::from_secs(2) && !self.placed {
                 // 屏幕枚举失败时也别让窗口一直藏着。
@@ -490,12 +500,6 @@ impl eframe::App for Shell {
             self.system_state = new;
             self.system_ready = true;
         }
-        let island = daozai::display_layout::selected(&self.app.displays, &self.app.settings.display_id).map(|d| d.bounds);
-        self.hidden = match island {
-            Some(monitor) if system::fullscreen(monitor) == Some(true) => daozai::display_layout::Fullscreen { monitor, game: false }
-                .hides_island(&self.app.settings, island, self.app.dragging_position()),
-            _ => false,
-        };
         if self.cursor_poll.ready(Duration::from_secs(2)) {
             self.cursor_poll = PollClock::now();
             self.locked = system::screen_locked();
@@ -515,7 +519,7 @@ impl eframe::App for Shell {
             }
         }
 
-        let env = self.env(ctx, bounds, scale);
+        let env = self.env(ctx, bounds, scale, fullscreen_compact);
         self.reconcile_modules(ctx);
 
         // ---- 邮件 / 日程 / 额度 ----
@@ -598,9 +602,9 @@ impl eframe::App for Shell {
                 &daozai::model::config_dir().join("diagnostics"),
                 "macos-state",
                 &format!(
-                    "窗口原点 {:?}｜岛体 {}x{}｜停靠 {:?}｜页面 {}｜展开 {}｜隐藏 {}｜锁屏 {}｜命中 {:?}｜穿透 {}｜菜单栏 {}｜窗口 {}｜拖出 {}｜屏幕 [{}]",
+                    "窗口原点 {:?}｜岛体 {}x{}｜停靠 {:?}｜页面 {}｜展开 {}｜全屏 {}｜细线模式 {}｜锁屏 {}｜命中 {:?}｜穿透 {}｜菜单栏 {}｜窗口 {}｜拖出 {}｜屏幕 [{}]",
                     origin, self.horizontal_width, app::WIN_H, self.app.settings.dock, page, open,
-                    self.hidden, self.locked, out.hit, self.native.as_ref().is_some_and(|w| w.is_passthrough()),
+                    fullscreen.is_some(), env.fullscreen_compact, self.locked, out.hit, self.native.as_ref().is_some_and(|w| w.is_passthrough()),
                     self.tray.is_some(), self.native.is_some(), self.drag.is_some(), displays.join(" ")
                 ),
             );
@@ -609,14 +613,16 @@ impl eframe::App for Shell {
 
         // ---- 命中区与穿透 ----
         // 岛体窗口本身不可激活，鼠标位置要每帧自己取；光标进入命中区时关掉穿透。
-        let inside = !self.hidden && env.cursor.is_some_and(|p| out.hit.contains(p) || out.notice_hit.is_some_and(|r| r.contains(p)));
+        let inside = !self.locked && env.cursor.is_some_and(|p| out.hit.contains(p) || out.notice_hit.is_some_and(|r| r.contains(p)));
         if let Some(native) = &mut self.native {
             // 按下后即使指针先移出岛体也要保留鼠标捕获，直到 AppKit 接管或松手。
             let holding = self.drag.as_ref().is_some_and(drag::Monitor::holding);
-            let passthrough = self.hidden || (!holding && ((out.click_through && out.notice_hit.is_none()) || !inside));
+            let passthrough = self.locked || (!holding && ((out.click_through && out.notice_hit.is_none()) || !inside));
             native.set_passthrough(passthrough);
-            native.set_key_capable(out.editing && !self.hidden);
-            native.set_visible(!self.hidden);
+            native.set_key_capable(out.editing && out.expanded && !self.locked);
+            if self.placed && !self.locked {
+                native.ensure_visible();
+            }
         }
 
         for cmd in out.cmds {
@@ -856,9 +862,14 @@ impl eframe::App for Shell {
         self.app.settings_ui(ctx, autostart);
         self.app.mail_reader_ui(ctx);
 
-        let repaint_after = if self.hidden { Duration::from_secs(1) } else { out.repaint_after };
-        // 光标在岛外时窗口收不到鼠标事件，改为固定频率轮询光标位置，靠近时才展开。
-        let repaint_after = if !self.hidden && !inside { repaint_after.min(Duration::from_millis(50)) } else { repaint_after };
+        // 细线允许点击穿透，必须继续轮询全局鼠标。悬停展开后仍需及时感知全屏切换。
+        let repaint_after = if self.locked {
+            Duration::from_secs(1)
+        } else if !inside || out.click_through {
+            out.repaint_after.min(Duration::from_millis(50))
+        } else {
+            out.repaint_after.min(Duration::from_millis(200))
+        };
         let predicted = ctx.input(|i| Duration::from_secs_f32(i.predicted_dt));
         ctx.request_repaint_after(repaint_after.saturating_add(predicted));
 
@@ -973,7 +984,6 @@ pub fn run() -> eframe::Result<()> {
             return Ok(());
         }
     };
-    window::set_accessory();
     diagnostics::startup("初始化图形窗口");
     let viewport = egui::ViewportBuilder::default()
         .with_title("岛仔")

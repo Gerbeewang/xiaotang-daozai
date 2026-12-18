@@ -1,4 +1,4 @@
-//! macOS 的系统数据：电量、网络、音量、屏幕、闲置时间与全屏检测。
+//! macOS 的系统数据：电量、网络、音量、屏幕与闲置时间。
 //!
 //! 与 Windows 的 `system.rs` 提供同样的快照形状，界面层不需要区分平台。
 
@@ -273,13 +273,6 @@ pub fn screen_locked() -> bool {
         return false;
     }
     String::from_utf8_lossy(&output.stdout).contains("<key>IOConsoleLocked</key>\n\t<true/>")
-}
-
-// ---------------------------------------------------------------- 全屏
-
-/// 岛所在的屏幕是否被前台应用全屏占满。
-pub fn fullscreen(island: crate::display_layout::Bounds) -> Option<bool> {
-    crate::macos::window::fullscreen_on(island).map(|_| true)
 }
 
 // ---------------------------------------------------------------- 打开与定位

@@ -154,8 +154,8 @@ pub struct Env {
     pub screen_locked: bool,
     /// 正在生成岛仔演示录屏。
     pub recording: bool,
-    /// 所在屏幕已触发全屏隐藏或游戏防误触。
-    pub fullscreen_hidden: bool,
+    /// 所在屏幕全屏时，收起态只显示可悬停的细线。
+    pub fullscreen_compact: bool,
     pub island_hotkey_pressed: bool,
     /// 前台浏览器的顶部是否与岛重叠；岛仔自身窗口或暂不可读时为 None。
     pub browser_at_top: Option<bool>,
@@ -187,7 +187,7 @@ impl Default for Env {
             clock: String::new(), today: String::new(), date: String::new(),
             battery: None, charging: false, network: None, cursor: None, desktop_cursor: None,
             cancel_position_drag: false, primary_down: None, idle_seconds: None, screen_locked: false,
-            recording: false, fullscreen_hidden: false, island_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
+            recording: false, fullscreen_compact: false, island_hotkey_pressed: false, browser_at_top: None, media: NowPlaying::default(),
             volume: None, bt: Vec::new(), bt_ready: false, bt_error: None, receivers: Vec::new(),
             screen: None, backdrop: None, glass_blur: false, opaque_surface: false,
         }
@@ -1000,7 +1000,7 @@ pub struct App {
     pub(crate) remind_t: Spring,
     pub(crate) last_reminder: f64,
     pub(crate) health_pending: [bool;2],
-    pub(crate) fullscreen_hidden: bool,
+    pub(crate) fullscreen_compact: bool,
     /// 久坐计时起点，确认提醒或点「起身了」后重置。
     pub(crate) sit_start: f64,
     pub(crate) sit_t: Spring,
@@ -1252,7 +1252,7 @@ impl App {
             remind_t: Spring::new(1.0, 400.0, 0.8),
             last_reminder: 0.0,
             health_pending: model::load_health_pending(),
-            fullscreen_hidden: false,
+            fullscreen_compact: false,
             sit_start: 0.0,
             sit_t: Spring::new(1.0, 400.0, 0.8),
             pomo: Pomo {
@@ -1340,7 +1340,7 @@ impl App {
     fn update_mail_code_alerts(&mut self, env: &Env) {
         use crate::extras::AlertSource::MailCode;
         let enabled = self.settings.mail_code_popup && self.settings.mail_code && self.settings.notifications && self.mail_active();
-        let quiet = env.fullscreen_hidden || env.screen_locked;
+        let quiet = env.fullscreen_compact || env.screen_locked;
         let avoiding = self.browser_minimal_active && !self.open && !self.hold_open && self.position_drag.is_none();
         let pending = std::mem::take(&mut self.mail.code_alerts);
         let mail = &self.mail;
@@ -2440,7 +2440,7 @@ impl App {
     fn island_lyrics_active(&self)->bool {
         if self.side() {return false;}
         self.settings.island_lyrics && self.settings.visible_pages[0] && self.media.is_music() && self.media.playing
-            && !self.browser_minimal_active
+            && !self.browser_minimal_active && !self.fullscreen_compact
     }
     pub(crate) fn compact_notices(&self)->bool {
         self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
@@ -2538,7 +2538,7 @@ impl App {
         self.island_lyric_layout=Some(galley);
     }
 
-    pub(crate) fn effective_minimal(&self)->bool {self.settings.minimal || self.browser_minimal_active}
+    pub(crate) fn effective_minimal(&self)->bool {self.settings.minimal || self.browser_minimal_active || self.fullscreen_compact}
     pub(crate) fn pet_enabled(&self)->bool {self.settings.pet && !self.effective_minimal() && !self.side()}
     pub(crate) fn pet_space(&self)->f32 {if self.pet_enabled(){44.0}else{0.0}}
     fn lyric_focus_space(&self)->f32 {if self.pomo.running{crate::focus_bar::LYRIC_WIDTH+10.0}else{0.0}}
@@ -2555,6 +2555,7 @@ impl App {
         self.settings.minimal=enabled;if enabled {self.settings.pet=false;}self.settings.save();
     }
     pub(crate) fn notification_bell(&self)->Option<f64>{
+        if self.fullscreen_compact {return None;}
         let mail=self.mail.bell_at.filter(|at|self.module_on(MAIL_PAGE)&&self.t<at+6.0);
         if self.t<self.notification_bell_until {
             Some(mail.map_or(self.notification_bell_at,|at|self.notification_bell_at.max(at)))
@@ -2670,8 +2671,25 @@ impl App {
         let elapsed = self.last_t.map(|at| (env.t - at).max(0.0) as f32).unwrap_or(0.0);
         self.last_t = Some(env.t);
         self.t = env.t;
-        self.fullscreen_hidden=env.fullscreen_hidden;
-        if env.fullscreen_hidden { ui.disable(); }
+        let fullscreen_changed = self.fullscreen_compact != env.fullscreen_compact;
+        if fullscreen_changed {
+            self.fullscreen_compact = env.fullscreen_compact;
+            self.hover_since = None;
+            self.leave_since = None;
+            self.hover_open_area = None;
+            self.page_scroll_area = None;
+            // 进出全屏时，避免把停在旧面板上的静止光标误判为新的悬停。
+            self.hover_lock = self.last_cursor == env.cursor && self.open == self.fullscreen_compact;
+            if self.fullscreen_compact {
+                // 只在进入时收一次。保留正在编辑的草稿，之后仍能悬停展开。
+                self.open = false;
+                self.hold_open = false;
+                self.hotkey_waiting_for_mouse = false;
+                self.forced_open_until = 0.0;
+                self.music_volume_open = false;
+                self.shelf_menu_rect = None;
+            }
+        }
         self.quota_tick();
         self.weather_tick();
         self.current_hour=env.hour();
@@ -2726,7 +2744,7 @@ impl App {
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
         let performance_bar=self.performance_on_bar();
         let performance_requested=self.performance_bar_enabled() && self.settings.performance_bar==crate::performance::BarStyle::Custom;
-        let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
+        let performance_visible=(!env.fullscreen_compact || self.open) && !env.screen_locked &&
             (if self.open {self.page==PERFORMANCE_PAGE} else {(performance_bar || performance_requested) && self.notice.is_none() && !self.island_lyrics_active()});
         let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
         self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,&ctx);
@@ -2799,6 +2817,12 @@ impl App {
         }
         let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
         self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
+        // 在本帧常驻内容确定后同步切换尺寸，避免退出全屏后图标还在移动时点错。
+        if fullscreen_changed && !self.open {
+            let (w, h) = self.base_size();
+            self.w.snap(w);
+            self.h.snap(h);
+        }
         if self.opts.fetch_lyrics {
             self.poll_lyrics();
         }
@@ -2816,7 +2840,7 @@ impl App {
         let dock = self.dock();
 
         // ---------- 输入：拖放 ----------
-        let (hovering_files, dropped) = if env.fullscreen_hidden { (false, Vec::new()) } else { ctx.input(|i| {
+        let (hovering_files, dropped) = if env.screen_locked { (false, Vec::new()) } else { ctx.input(|i| {
             (
                 !i.raw.hovered_files.is_empty(),
                 i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
@@ -2846,8 +2870,8 @@ impl App {
         let hit = if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
-        let inside = !env.fullscreen_hidden && env.cursor.is_some_and(|c| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c)));
-        let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
+        let inside = !env.screen_locked && env.cursor.is_some_and(|c| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c)));
+        let can_keep_hover = !env.screen_locked && self.position_drag.is_none();
         if !can_keep_hover {
             self.hotkey_waiting_for_mouse = false;
         } else if self.hotkey_waiting_for_mouse && inside {
@@ -2861,7 +2885,7 @@ impl App {
         let opening_area_hovered = self.hover_open_area.zip(cursor_from_center)
             .is_some_and(|(area, cursor)| area.contains(cursor));
         self.page_scroll_area=self.page_scroll_area.filter(|area|self.open && !self.hover_lock
-            && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c|area.contains(c))
+            && !env.screen_locked && env.cursor.is_some_and(|c|area.contains(c))
             && !ctx.input(|i|i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)));
         let page_hover=inside || self.page_scroll_area.is_some();
         // 展开时，穿过面板到通知图标之间的空隙也算悬停；按钮仍只在图标本身响应点击。
@@ -2990,7 +3014,7 @@ impl App {
         self.pinned_entry_rects.clear();
         let was_open = self.open;
         let mut hotkey_closed = false;
-        if env.island_hotkey_pressed && can_keep_hover && !self.is_editing() && !island_prompt_pending {
+        if env.island_hotkey_pressed && !env.fullscreen_compact && can_keep_hover && !self.is_editing() && !island_prompt_pending {
             self.forced_open_until = 0.0;
             if self.open {
                 self.hold_open = false;
@@ -3021,7 +3045,7 @@ impl App {
         let want = want && !hotkey_closed;
         self.morph(want, hotkey_closed, env.t, dt);
         #[cfg(feature="sdk-js")]
-        if !self.open || env.screen_locked || env.fullscreen_hidden {
+        if !self.open || env.screen_locked {
             if let Some(saved) = self.pinned_return_page.take() {
                 self.plugins.clear_pinned_entry();
                 let page = if self.module_on(saved) { saved } else {
@@ -3122,9 +3146,15 @@ impl App {
         }
         let animated_surface = !self.glassy() && skin.has_animated_surface()
             && !minimal_pill && body.width() >= 12.0 && body.height() >= 12.0;
-        let surface_motion = animated_surface && !env.screen_locked && !env.fullscreen_hidden
+        let surface_motion = animated_surface && !env.screen_locked
             && bar::animations_enabled();
-        let _body_slot = (!self.glassy()).then(|| self.paint_body(&painter, body, flare, flare_h, radius, feather));
+        if minimal_pill && self.fullscreen_compact {
+            // 黑色视频和白色文档上都要看得见，细线不依赖皮肤、毛玻璃或背景取样。
+            painter.rect_filled(body, radius, Color32::from_gray(28));
+            painter.rect_stroke(body, radius, egui::Stroke::new(1.0, Color32::from_gray(210)), egui::StrokeKind::Inside);
+        } else if !self.glassy() {
+            self.paint_body(&painter, body, flare, flare_h, radius, feather);
+        }
         if animated_surface {
             let brightness = lerp(if inside { 1.0 } else { 0.78 }, 0.64, pc);
             crate::animated_skin::draw(&painter, body, radius, (!pill).then_some((dock, flare, flare_h)),
@@ -3267,7 +3297,7 @@ impl App {
             if !self.toast_below {self.toast_layer(&c,106.0);}
         }
         // 岛下的确认提示使用独立裁剪区域，收起时跟随岛体下沿。
-        let floating_toast=if self.toast_below && self.toast.is_some() {
+        let floating_toast=if self.toast_below && self.toast.is_some() && (!self.fullscreen_compact || self.open) {
             // 侧边停靠：提示出现在胶囊正下方，靠边时向内挪，保证完整显示。
             let toast_origin=if side {
                 let center=if dock==model::Dock::Left {panel.center().x.max(win.left()+90.0)} else {panel.center().x.min(win.right()-90.0)};
@@ -3504,7 +3534,7 @@ impl App {
         if self.effective_minimal() && !self.open {
             let (width,height)=self.base_size();
             let width=self.w.pos.min(width);
-            let height=self.h.pos.min(height);
+            let height=if self.fullscreen_compact { height + 4.0 } else { self.h.pos.min(height) };
             Rect::from_min_size(Pos2::new(cx-width/2.0,top),Vec2::new(width,height))
         } else if self.notice.is_some()&&!self.compact_notices()&&!self.open {
             let (w,h)=self.base_size();Rect::from_min_size(Pos2::new(cx-(w+8.0)/2.0,top),Vec2::new(w+8.0,h+6.0))
@@ -3546,7 +3576,7 @@ impl App {
         if self.unread_count()>=3 {(height-4.0)/3.0} else {UNREAD_SLOT}
     }
     fn focus_completion_visible(&self)->bool {
-        self.open && self.pomo.completion_pending && self.settings.notifications && !self.fullscreen_hidden
+        self.open && self.pomo.completion_pending && self.settings.notifications && !self.fullscreen_compact
     }
     fn unread_count(&self)->usize {
         let count=self.pending_messengers.len()+self.health_badges().len()+usize::from(self.focus_completion_visible());
@@ -3602,7 +3632,7 @@ impl App {
     }
 
     fn messenger_badge_rect(&self,win:Rect,panel:Rect)->Option<Rect>{
-        if self.unread_count()==0 || self.browser_minimal_active && !self.open {return None;}
+        if self.unread_count()==0 || (self.browser_minimal_active || self.fullscreen_compact) && !self.open {return None;}
         // 完整横幅已包含该来源图标。歌词模式和横幅收起后使用常驻入口。
         if !self.open && !self.compact_notices() && self.unread_count()==1 && self.pending_messengers.len()==1
             && self.notice.as_ref().and_then(|a|a.messenger())==self.pending_messengers.first().map(|u|u.source){return None;}
@@ -3917,7 +3947,7 @@ impl App {
             let current_id=&self.settings.display_id;
             let monitor=if *current_id==drag.original_display {drag.original_monitor.as_ref()}else{Some(current_id)};
             let disconnected=monitor.is_some_and(|id|!self.displays.iter().any(|d|d.id==*id));
-            if disconnected || env.fullscreen_hidden || env.cancel_position_drag || ctx.input(|i|i.key_pressed(egui::Key::Escape)) {
+            if disconnected || env.fullscreen_compact || env.cancel_position_drag || ctx.input(|i|i.key_pressed(egui::Key::Escape)) {
                 self.settings.display_id=drag.original_display;
                 (self.settings.dock,self.settings.island_offset)=drag.original;
                 self.drag_glide=None;
@@ -4152,8 +4182,7 @@ impl App {
     /// 悬停状态机：意图缓冲 → 弹簧展开 → 离开延迟 → 临界阻尼收起；全程可打断。
     fn morph(&mut self, want: bool, close_now: bool, t: f64, dt: f32) {
         let (bw, bh) = self.base_size();
-        if self.fullscreen_hidden || self.position_drag.is_some() {
-            // 全屏期间清掉悬停意图，鼠标离开原区域后才重新接受悬停。
+        if self.position_drag.is_some() {
             self.open=false;
             self.hover_lock=true;
             self.hover_since=None;
@@ -4164,14 +4193,10 @@ impl App {
             self.h.tune(CLOSE.0, CLOSE.1);
             self.w.target=bw;
             self.h.target=bh;
-            if self.fullscreen_hidden {
-                self.w.snap(bw);
-                self.h.snap(bh);
-            }
         } else if want {
             self.leave_since = None;
             let since = *self.hover_since.get_or_insert(t);
-            let intent = self.settings.expand_speed.hover_delay(self.effective_minimal());
+            let intent = if self.fullscreen_compact { 0.0 } else { self.settings.expand_speed.hover_delay(self.effective_minimal()) };
             if !self.open && (self.drag_hot || t - since >= intent) {
                 self.expand_page();
                 if self.drag_hot {
@@ -4446,7 +4471,7 @@ impl App {
     #[cfg(feature="sdk-js")]
     fn plugin_pins_suppressed(&self, env: &Env) -> bool {
         self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
-            || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
+            || self.island_lyrics_active() || env.fullscreen_compact || env.screen_locked
     }
 
     #[cfg(feature="sdk-js")]
@@ -4597,7 +4622,7 @@ impl App {
     #[cfg(feature="sdk-js")]
     fn draw_plugin_keyboard(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         use crate::sdk_spike::local::plugin_keyboard::Session;
-        if !self.open || env.screen_locked || env.fullscreen_hidden || self.is_editing() {
+        if !self.open || env.screen_locked || env.fullscreen_compact || self.is_editing() {
             return;
         }
         let Some((id, _)) = self.page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index)) else { return; };
@@ -4635,7 +4660,7 @@ impl App {
     #[cfg(feature="sdk-js")]
     fn handle_plugin_keyboard(&mut self, ctx: &egui::Context, env: &Env, notice_detail: bool) {
         let jump = self.plugins.take_keyboard_jump();
-        if !self.open || env.screen_locked || env.fullscreen_hidden || notice_detail || self.is_editing()
+        if !self.open || env.screen_locked || env.fullscreen_compact || notice_detail || self.is_editing()
             || ctx.viewport(|viewport| viewport.ime_owns_keys)
         {
             self.plugin_keyboard = None;
@@ -4841,7 +4866,7 @@ impl App {
             };
             let hide_sensitive = !self.open || self.status_values_blocked(env);
             let block_actions = !self.open || crate::plugin_status_ui::plugin_actions_blocked(env);
-            let visible=self.open && !env.fullscreen_hidden && !env.screen_locked;
+            let visible=self.open && !env.screen_locked;
             if !visible && c.live {self.plugins.clear_island_prompts();}
             let mut page_card=if visible {c.clone()} else {c.ghost()};
             // 标题卡停在原地，切页内容平移时也不能侵入两侧的翻页热区。
@@ -4980,7 +5005,7 @@ impl App {
             let calendar_on=self.module_on(CALENDAR_PAGE);
             let quota_on=self.quota_active();
             self.plugins.update_quota_shares(&self.quota, quota_on);
-            let island_visible = !env.fullscreen_hidden && !env.screen_locked;
+            let island_visible = (!env.fullscreen_compact || self.open) && !env.screen_locked;
             let shown_page = self.plugin_canvas_frame.as_ref()
                 .filter(|(page, _)| island_visible && self.open && *page == self.page)
                 .and_then(|(page, _)| self.status_pages.get(page - PAGE_NAMES.len()));

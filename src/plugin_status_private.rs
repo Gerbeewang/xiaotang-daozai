@@ -15,7 +15,7 @@ pub(crate) fn sensitive_values_blocked(exclude_from_capture: bool, env: &Env) ->
 
 /// 截图排除只决定敏感值显隐，不代表本地用户无法操作岛体。
 pub(crate) fn plugin_actions_blocked(env: &Env) -> bool {
-    env.screen_locked || env.recording || env.fullscreen_hidden
+    env.screen_locked || env.recording || env.fullscreen_compact
 }
 
 #[cfg(test)]
@@ -27,7 +27,7 @@ fn screenshot_exclusion_masks_values_without_disabling_local_actions() {
     assert!(sensitive_values_blocked(true, &live));
     for env in [
         Env { screen_locked: true, ..live.clone() },
-        Env { fullscreen_hidden: true, ..live.clone() },
+        Env { fullscreen_compact: true, ..live.clone() },
         Env { recording: true, ..live.clone() },
     ] {
         assert!(plugin_actions_blocked(&env));

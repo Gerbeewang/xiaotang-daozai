@@ -449,7 +449,7 @@ fn main() {
             idle_seconds:None,
             screen_locked:false,
             recording:true,
-            fullscreen_hidden:false,
+            fullscreen_compact:false,
             island_hotkey_pressed: false,
             browser_at_top:None,
             media: media.np.clone(),
