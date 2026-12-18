@@ -5096,11 +5096,11 @@ impl App {
                 else {*pos};
             if m.duration>0.0 {np.position=np.position.min(m.duration);}
         }
-        // 网易云的 song_id 只来自本机日志，SMTC 那一路没有；None 与 Some 之间来回不是换歌，不能每次都清空歌词重查。
+        // 系统播放会话可能短暂缺少歌曲 ID，仅在前后均有 ID 且不同时认定换歌。
         let other_song=matches!((self.media.song_id,np.song_id),(Some(old),Some(new)) if old!=new);
         if self.media.source != np.source || other_song { self.ly=LyricsState::default(); }
         self.media = np;
-        // 播放器版本比已适配的旧、歌词无法同步：岛下浮出一句提示（与网易云不支持跳转的提示同一样式），同一播放器版本只提醒一次。
+        // 音乐页与岛上歌词复用同一张纹理，封面迟到时才更新。
         if let Some(image)=&self.media.artwork {
             if !self.music_artwork.as_ref().is_some_and(|(old,_)|std::sync::Arc::ptr_eq(old,image)) {
                 self.music_artwork=Some((image.clone(),ctx.load_texture("music-artwork",image.clone(),egui::TextureOptions::LINEAR)));

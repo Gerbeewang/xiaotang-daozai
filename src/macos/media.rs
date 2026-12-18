@@ -5,11 +5,13 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[derive(Clone)]
 pub struct Raw {
     pub title: String,
     pub artist: String,
     pub album: String,
-    pub source: &'static str,
+    pub source: String,
+    pub bundle: String,
     pub playing: bool,
     pub song_id: Option<u64>,
     pub position: f64,
@@ -43,8 +45,16 @@ fn running_id(id: &str) -> bool {
 }
 
 pub fn now_playing() -> Option<Raw> {
+    // 先尊重控制中心正在播放的会话。原生脚本补充音量等字段。
+    let active = remote::active();
+    if active.as_ref().is_some_and(|track|track.playing) {
+        return active.map(|track| {
+            let source = match track.source.as_str() { MUSIC=>MUSIC, SPOTIFY=>SPOTIFY, _=>return track };
+            query_player(source).filter(|raw|raw.playing && raw.title==track.title).unwrap_or(track)
+        });
+    }
     let native = select_player(|source| running(source).then(|| query_player(source)).flatten());
-    remote::current(native)
+    remote::fallback(active,native)
 }
 
 fn select_player(mut query: impl FnMut(&'static str) -> Option<Raw>) -> Option<Raw> {
@@ -123,12 +133,19 @@ fn parse_player(source: &'static str, text: &str) -> Option<Raw> {
         (v, muted)
     });
     Some(Raw { title: title.into(), artist: artist.into(), album: album.into(),
-        source, playing, position, duration, volume, song_id:None })
+        source:source.to_owned(), bundle:bundle_id(source)?.into(), playing, position, duration, volume, song_id:None })
 }
 
-/// 仅音乐应用提供本地封面。AppleScript 的路径通过参数传递。
-pub fn artwork_bytes(source: &str) -> Option<Vec<u8>> {
-    if source != MUSIC || !running(source) { return None; }
+/// 封面使用同一条播放会话的元数据核对，避免快速切歌时显示旧图。
+pub fn artwork_bytes(track: &Raw) -> Option<Vec<u8>> {
+    if track.source == MUSIC {
+        if let Some(bytes)=music_artwork(track) { return Some(bytes); }
+    }
+    remote::artwork(track)
+}
+
+fn music_artwork(track:&Raw) -> Option<Vec<u8>> {
+    if !running(MUSIC) { return None; }
     let path = std::env::temp_dir().join(format!("daozai-artwork-{}.img", std::process::id()));
     let script = r#"on run argv
     set outPath to POSIX file (item 1 of argv)
@@ -136,6 +153,9 @@ pub fn artwork_bytes(source: &str) -> Option<Vec<u8>> {
         tell application id "com.apple.Music"
             if not running then return ""
             set t to current track
+            if (name of t as text) is not (item 2 of argv) then return ""
+            if (item 3 of argv) is not "" and (artist of t as text) is not (item 3 of argv) then return ""
+            if (item 4 of argv) is not "" and (album of t as text) is not (item 4 of argv) then return ""
             if (count of artworks of t) is 0 then return ""
             set d to raw data of artwork 1 of t
         end tell
@@ -153,7 +173,7 @@ pub fn artwork_bytes(source: &str) -> Option<Vec<u8>> {
 end run"#;
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
     let bytes = (|| {
-        let output = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).arg(&path).output().ok()?;
+        let output = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).arg(&path).args([&track.title,&track.artist,&track.album]).output().ok()?;
         if !output.status.success() || output.stdout != b"ok\n" { return None; }
         if !(1..=8 * 1024 * 1024).contains(&file.metadata().ok()?.len()) { return None; }
         std::fs::read(&path).ok()

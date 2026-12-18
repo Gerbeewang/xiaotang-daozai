@@ -10393,18 +10393,18 @@ fn relay_icon_picker_saves_only_the_edited_account() {
 #[ignore = "按需导出卡片式 AI 额度设置页"]
 fn quota_cards_settings_gallery(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_DEEPSEEK_PREVIEW_DIR").expect("需指定预览目录"));
-    for (name,width,light,dialog) in [("dark",690.0,false,false),("light",690.0,true,false),("wide",900.0,false,false),("connect",690.0,false,true),("relay-connect",600.0,false,true),("narrow",600.0,false,false)]{
+    for (name,width,light,dialog) in [("dark",690.0,false,false),("light",690.0,true,false),("wide",900.0,false,false),("connect",690.0,false,true),("relay-connect",600.0,false,true),("relay-http",600.0,false,true),("narrow",600.0,false,false)]{
         let mut h=H::new();h.quota_accounts(2);h.app.quota.config.accounts[0].alias="本机账号".into();h.app.quota.config.accounts[1].alias="桌面版 1".into();
         for (i,remaining) in [54.0,72.0].into_iter().enumerate(){let account_id=h.app.quota.config.accounts[i].id.clone();h.app.quota_event(crate::quota::Event{id:account_id,result:Ok(crate::quota::Snapshot{windows:vec![crate::quota::Window{label:"5 小时".into(),seconds:Some(18000),remaining:remaining+20.0,reset:None,amount:None},crate::quota::Window{label:"本周".into(),seconds:Some(604800),remaining,reset:None,amount:None}],at:chrono::Utc::now().timestamp(),..Default::default()})});}
         let id=h.app.quota.config.connect_deepseek("preview".into(),"DeepSeek".into());h.app.quota_event(crate::quota::Event{id,result:Err("API Key 验证失败，请重新连接账号".into())});
         h.app.quota.connect_open=dialog;h.app.quota.provider=crate::quota::Provider::DeepSeek;
-        if name=="relay-connect"{
+        if name.starts_with("relay-"){
             h.app.quota.provider=crate::quota::Provider::NewApi;
-            h.app.quota.source="https://relay.example/v1".into();
+            h.app.quota.source=if name=="relay-http"{"http://127.0.0.1:3000/v1"}else{"https://relay.example/v1"}.into();
             h.app.quota.api_key="synthetic-preview-key".into();
         }
         h.app.settings.settings_theme=if light{crate::settings_theme::SettingsTheme::Light}else{crate::settings_theme::SettingsTheme::Dark};h.app.settings_tab=11;h.app.open_settings();h.ctx.set_embed_viewports(false);
-        let size=egui::vec2(width,if name=="relay-connect"{480.0}else{650.0});let ppp=1.5;let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();
+        let size=egui::vec2(width,if name.starts_with("relay-"){480.0}else{650.0});let ppp=1.5;let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();
         egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{let id=viewport.ids.this;let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(ppp),focused:Some(true),..Default::default()})).collect(),focused:true,..Default::default()};*capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));});
         let (w,height)=((size.x*ppp)as u32,(size.y*ppp)as u32);let mut raster=crate::preview_raster::Raster::new(w as usize,height as usize);
         for frame in 0..8{let root=h.ctx.run(egui::RawInput{viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(ppp),..Default::default()})).collect(),..Default::default()},|ctx|h.app.settings_ui(ctx,false));raster.update_textures(&root.textures_delta);let child=output.lock().unwrap().take().unwrap();raster.update_textures(&child.textures_delta);
@@ -12217,6 +12217,24 @@ fn quota_one_time_check_masks_the_key_and_skips_storage(){
         assert!(!crate::model::config_dir().join(name).exists(),"{name}");
     }
     h.app.quota.provider=Provider::NewApi;
+    h.app.quota.source="http://127.0.0.1:3000/v1".into();
+    h.app.quota.api_key="fixture secret".into();
+    h.app.quota.note.clear();
+    for _ in 0..4{draw(&mut h,vec![]);}
+    let warning="允许向此地址通过 HTTP 明文发送密钥";
+    visible(&h,warning);
+    click(&mut h,"仅查余额");
+    click(&mut h,"验证并连接");
+    assert!(h.app.quota.api_connecting.is_none() && !h.app.quota.api_key.is_empty());
+    click(&mut h,warning);
+    h.app.quota.source="http://127.0.0.1:3001/v1".into();
+    for _ in 0..3{draw(&mut h,vec![]);}
+    click(&mut h,"仅查余额");
+    assert!(h.app.quota.api_connecting.is_none(),"换地址后必须重新确认");
+    click(&mut h,warning);
+    click(&mut h,"仅查余额");
+    assert!(h.app.quota.api_connecting.is_some() && h.app.quota.api_key.is_empty());
+    h.app.quota.api_connecting=None;
     h.app.quota.source="https://relay.example/v1".into();
     h.app.quota.api_key="fixture secret".into();
     h.app.quota.note.clear();

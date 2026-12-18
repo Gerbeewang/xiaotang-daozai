@@ -14,6 +14,25 @@
 #import "test/NowPlayingTest.h"
 #import "utility/helpers.h"
 
+// Daozai: some versions of macOS supply the cover in a separate artwork object.
+@protocol MRAArtworkBytes
+@property(nonatomic, readonly) NSData *imageData;
+@end
+
+static NSDictionary *infoWithArtwork(NSDictionary *info, id artwork) {
+    if (!info || info[kMRMediaRemoteNowPlayingInfoArtworkData] ||
+        ![artwork respondsToSelector:@selector(imageData)]) {
+        return info;
+    }
+    NSData *bytes = [(id<MRAArtworkBytes>)artwork imageData];
+    if (![bytes isKindOfClass:NSData.class] || !bytes.length || bytes.length > 8 * 1024 * 1024) {
+        return info;
+    }
+    NSMutableDictionary *result = [info mutableCopy];
+    result[kMRMediaRemoteNowPlayingInfoArtworkData] = bytes;
+    return result;
+}
+
 #define GET_TIMEOUT_MILLIS 2000
 #define JSON_NULL @"null"
 
@@ -95,7 +114,7 @@ static NSArray *internal_get_for_bundle(NSString *bundleIdentifier) {
         mr.getNowPlayingInfoForPlayer(playerPath, !no_artwork,
                                       g_serialdispatchQueue,
                                       ^(NSDictionary *result, id artwork) {
-                                        information = [result copy];
+                                        information = no_artwork ? [result copy] : [infoWithArtwork(result, artwork) copy];
                                         dispatch_group_leave(group);
                                       });
         dispatch_group_enter(group);

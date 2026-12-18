@@ -29,24 +29,27 @@ pub struct NowPlaying {
     pub volume: Option<(u32,bool)>,
 }
 
+pub(crate) fn browser_source(source:&str)->bool {
+    let name=source.to_ascii_lowercase();
+    ["chrome","chromium","msedge","edgemac","firefox","brave","opera","safari","webkit","vivaldi","thebrowser.browser"].iter().any(|key|name.contains(key))
+}
+
 impl NowPlaying {
     pub fn kind(&self)->MediaKind {
         if self.title.trim().is_empty(){return MediaKind::Unknown;}
         if self.playback_type==MediaKind::Video {return MediaKind::Video;}
-        if self.playback_type == MediaKind::Music && matches!(self.source.as_str(), "com.apple.Music" | "Spotify" | "cloudmusic" | "QQMusic" | "KuGouMusic" | "TIDAL" | "foobar2000") { return MediaKind::Music; }
         // 部分浏览器把所有媒体都上报为音乐，补充识别明确的视频页面标题。
         let title=self.title.trim().to_lowercase();
         if [" - 抖音"," - youtube","_哔哩哔哩_bilibili"," - 哔哩哔哩"].iter().any(|suffix|title.ends_with(suffix)) {
             return MediaKind::Video;
         }
-        let source=self.source.to_lowercase();
-        if ["chrome","msedge","firefox","brave","opera"].iter().any(|name|source.contains(name)) {
+        if browser_source(&self.source) {
             let album=self.album.trim().to_lowercase();
             if ["youtube","bilibili","抖音","哔哩哔哩"].contains(&album.as_str()){return MediaKind::Video;}
             // 视频作者也可能被放进 Artist；浏览器缺少专辑信息时不自动认作歌曲。
             if album.is_empty(){return MediaKind::Unknown;}
         }
-        if self.artist.trim().is_empty(){MediaKind::Unknown}else{MediaKind::Music}
+        if (self.playback_type==MediaKind::Music && !self.source.trim().is_empty()) || !self.artist.trim().is_empty(){MediaKind::Music}else{MediaKind::Unknown}
     }
 
     pub fn is_music(&self)->bool {self.kind()==MediaKind::Music}
@@ -78,6 +81,7 @@ struct ArtworkCache {
     next_poll: Option<std::time::Instant>,
     /// 连续读到同一张封面的次数；稳定后放慢复查，减少读取整张图片的开销。
     unchanged: u8,
+    misses: u8,
 }
 
 impl ArtworkCache {
@@ -94,7 +98,14 @@ impl ArtworkCache {
             match worker.results.try_recv() {
                 Ok((loaded,bytes))=>{
                     self.pending=false;
-                    if loaded==key {self.get(key.clone(),||bytes);}
+                    if loaded==key {
+                        self.get(key.clone(),||bytes);
+                        if self.image.is_none() {
+                            self.misses=self.misses.saturating_add(1);
+                            let retry=match self.misses {1..=2=>500,3..=4=>1500,_=>8000};
+                            self.next_poll=Some(now+Duration::from_millis(retry));
+                        } else {self.misses=0;}
+                    }
                 },
                 Err(std::sync::mpsc::TryRecvError::Disconnected)=>{self.worker=None;self.pending=false;},
                 Err(std::sync::mpsc::TryRecvError::Empty)=>{},
@@ -110,7 +121,7 @@ impl ArtworkCache {
         self.image.clone()
     }
     fn get(&mut self, key:String, load:impl FnOnce()->Option<Vec<u8>>)->Option<Arc<eframe::egui::ColorImage>> {
-        if self.key!=key {self.key=key;self.bytes.clear();self.image=None;self.next_poll=None;self.unchanged=0;}
+        if self.key!=key {self.key=key;self.bytes.clear();self.image=None;self.next_poll=None;self.unchanged=0;self.misses=0;}
         // 封面可能晚于歌名更新；每次检查内容，只在图片变化时重新解码。
         if let Some(bytes)=load() {
             if bytes==self.bytes {self.unchanged=self.unchanged.saturating_add(1);}
@@ -149,24 +160,19 @@ fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     None
 }
 
-/// macOS：读取播放器时间轴，Apple Music 的封面异步加载。
+/// macOS：所有播放器共用异步封面缓存，进度轮询不携带图片。
 #[cfg(target_os = "macos")]
 fn query(artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     let raw=crate::macos::media::now_playing()?;
     let sampled_at=Some(std::time::Instant::now());
-    let image = if raw.source == "com.apple.Music" {
-        let key = format!("{:?}", (&raw.title, &raw.artist, &raw.album));
-        let source = raw.source;
-        artwork.poll(key, move || crate::macos::media::artwork_bytes(source))
-    } else {
-        artwork.clear();
-        None
-    };
+    let key=format!("{:?}",(&raw.bundle,&raw.title,&raw.artist,&raw.album,raw.song_id));
+    let track=raw.clone();
+    let image=artwork.poll(key,move ||crate::macos::media::artwork_bytes(&track));
     Some(NowPlaying {
         title: raw.title,
         artist: raw.artist,
         album: raw.album,
-        source: raw.source.to_string(),
+        source: raw.source,
         song_id: raw.song_id,
         playing: raw.playing,
         position: raw.position,
@@ -662,8 +668,8 @@ mod tests {
     }
 
     #[test]
-    fn known_music_clients_accept_missing_artist_but_not_video(){
-        for source in ["com.apple.Music","Spotify"] {
+    fn music_clients_accept_missing_artist_but_not_video(){
+        for source in ["org.example.unlisted-player","com.apple.Music","Spotify"] {
             let mut media=NowPlaying{source:source.into(),title:"歌曲".into(),playback_type:MediaKind::Music,..Default::default()};
             assert!(media.is_music(),"{source} 缺少歌手时仍应显示歌曲");
             media.playback_type=MediaKind::Video;assert!(!media.is_music());

@@ -57,22 +57,9 @@ pub fn parse_result(value:&Value,source:&str)->Result<Snapshot,String>{
     Ok(Snapshot{plan:source.into(),relay:Some(Quota{source:source.into(),amounts,expires_at:None}),windows,at:chrono::Utc::now().timestamp(),..Default::default()})
 }
 
-/// 这份地址表同时用于站点校验和直连解析，localhost 无需查询 DNS。
-pub(super) fn loopback_ips(url:&url::Url)->&'static [std::net::IpAddr] {
-    use std::net::{IpAddr,Ipv4Addr,Ipv6Addr};
-    const V4:IpAddr=IpAddr::V4(Ipv4Addr::LOCALHOST);
-    const V6:IpAddr=IpAddr::V6(Ipv6Addr::LOCALHOST);
-    match url.host() {
-        Some(url::Host::Domain("localhost"))=>&[V4,V6],
-        Some(url::Host::Ipv4(Ipv4Addr::LOCALHOST))=>&[V4],
-        Some(url::Host::Ipv6(Ipv6Addr::LOCALHOST))=>&[V6],
-        _=>&[],
-    }
-}
-
 pub fn request(agent:&ureq::Agent,base:&str,credential:&Credential,cancelled:impl Fn()->bool)->Result<Snapshot,(String,u64)>{
     if cancelled(){return Err(("已取消连接".into(),0));}
-    let base=super::site_url(base,true).map_err(|e|(e,0))?;
+    let base=super::validate_base_url(base).map_err(|e|(e,0))?;
     if credential.script.trim().is_empty()||credential.script.len()>65536{return Err(("请输入 64 KB 以内的查询脚本".into(),0));}
     let mut code=credential.script.clone();
     for (key,value) in [("baseUrl",base.as_str()),("apiKey",credential.api_key.as_str()),("accessToken",credential.access_token.as_str()),("userId",credential.user_id.as_str())]{code=code.replace(&format!("{{{{{key}}}}}"),value);}
@@ -82,15 +69,7 @@ pub fn request(agent:&ureq::Agent,base:&str,credential:&Credential,cancelled:imp
     if url.origin()!=origin.origin()||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some(){return Err(("查询脚本必须请求所填站点的同源接口".into(),0));}
     let method=config["method"].as_str().unwrap_or("GET");
     if !matches!(method,"GET"|"POST"){return Err(("额度查询脚本仅支持 GET 或 POST".into(),0));}
-    let direct;
-    let agent=if url.scheme()=="http" {
-        let ips=loopback_ips(&url);
-        let port=url.port_or_known_default().expect("HTTP 有默认端口");
-        direct=ureq::AgentBuilder::new().try_proxy_from_env(false).redirects(0)
-            .resolver(move |_:&str|Ok(ips.iter().map(|ip|std::net::SocketAddr::new(*ip,port)).collect()))
-            .build();
-        &direct
-    }else{agent};
+    let agent=super::site_agent(agent,&base);
     let mut request=agent.request(method,url.as_str()).set("Accept","application/json").timeout(Duration::from_secs(15));
     if !config["headers"].is_null(){
         let headers=config["headers"].as_object().ok_or(("查询脚本的 headers 应为对象".into(),0))?;

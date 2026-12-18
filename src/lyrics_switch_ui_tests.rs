@@ -216,7 +216,7 @@ fn island_lyrics_follow_remote_players_pause_seek_and_switch() {
     let mut h = H::new();
     lyrics_on(&mut h);
     let (release, _) = busy(&mut h);
-    for source in ["cloudmusic", "QQMusic", "com.apple.Music", "Spotify", "KuGouMusic", "TIDAL", "foobar2000"] {
+    for source in ["org.example.UnlistedPlayer", "cloudmusic", "QQMusic", "com.apple.Music", "Spotify", "KuGouMusic", "TIDAL", "foobar2000"] {
         let track = song(source,source,"测试歌手",130.);
         showing(&mut h,&track,"[00:02.00]第一句\n[00:12.00]第二句\n[00:20.00]第三句");
         let current = |h:&H| h.app.island_lyric().map(|x|x.0);
@@ -236,4 +236,54 @@ fn island_lyrics_follow_remote_players_pause_seek_and_switch() {
         assert_eq!(current(&h),None,"{source}");
     }
     finish(&mut h,release);
+}
+
+#[test]
+fn island_lyrics_show_current_artwork_and_replace_it_when_the_next_cover_arrives() {
+    use std::sync::Arc;
+
+    fn drawn(h: &H, texture: egui::TextureId) -> bool {
+        h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(r)
+            if r.brush.as_ref().is_some_and(|b| b.fill_texture_id == texture)
+                && h.region.contains_rect(r.rect) && shape.clip_rect.contains_rect(r.rect)))
+    }
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for source in ["org.example.UnlistedPlayer", "cloudmusic", "QQMusic", "Spotify", "com.apple.Music"] {
+        let mut h = H::new();
+        lyrics_on(&mut h);
+        let (release, _) = busy(&mut h);
+        let mut track = song(source, "第一首", "示例歌手", 130.);
+        track.artwork = Some(Arc::new(egui::ColorImage::new([48, 32], egui::Color32::BLUE)));
+        showing(&mut h, &track, "[00:02]第一句\n[00:12]第二句");
+        for _ in 0..60 { h.frame(vec![]); }
+        let first = h.app.music_artwork.as_ref().unwrap().1.id();
+        assert!(!h.app.open && h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t)
+            if t.galley.text() == "第一句" && h.region.contains_rect(t.visual_bounding_rect()))));
+        assert!(drawn(&h, first), "{source} 岛上歌词应同时绘制封面");
+        h.media.position = 13.;
+        h.frame(vec![]);
+        assert_eq!(h.app.island_lyric().map(|x| x.1), Some("第二句"));
+        assert!(drawn(&h, first), "{source} 歌词换行应复用原封面");
+
+        let next = song(source, "第二首", "示例歌手", 180.);
+        h.media = next.clone();
+        h.frame(vec![]);
+        assert!(h.app.music_artwork.is_none() && !drawn(&h, first), "{source} 切歌应立即移除旧图");
+        showing(&mut h, &next, "[00:02]新歌歌词");
+        assert!(h.app.music_artwork.is_none());
+        let cover = Arc::new(egui::ColorImage::new([32, 48], egui::Color32::RED));
+        h.media.artwork = Some(cover.clone());
+        h.frame(vec![]);
+        let (image, texture) = h.app.music_artwork.as_ref().unwrap();
+        let second = texture.id();
+        assert!(Arc::ptr_eq(image, &cover) && drawn(&h, second), "{source} 晚到的封面应立即显示");
+        assert_eq!(h.app.island_lyric().map(|x| x.1), Some("新歌歌词"));
+
+        h.app.show_page(crate::app::MUSIC_PAGE);
+        h.hover(H::local(250., 65.), 0.65);
+        assert!(h.app.open && h.app.page == crate::app::MUSIC_PAGE);
+        assert!(drawn(&h, second), "{source} 展开的音乐页应复用岛上的封面");
+        finish(&mut h, release);
+    }
 }

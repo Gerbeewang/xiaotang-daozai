@@ -586,23 +586,23 @@ mod tests {
             .arg(home.join("fixture.app"))
             .arg(&installed)));
         let stage = if std::env::var_os("DAOZAI_USE_PUBLIC_RELEASE").is_some() {
-            let pkg = super::super::check("0.6.79")
+            let pkg = super::super::check("0.6.80")
                 .unwrap()
                 .unwrap()
                 .package
                 .unwrap();
             assert_eq!(pkg.version, CURRENT);
-            prepare_at(&pkg, &AtomicU64::default(), &installed, "0.6.79").unwrap()
+            prepare_at(&pkg, &AtomicU64::default(), &installed, "0.6.80").unwrap()
         } else {
             let metadata: serde_json::Value =
                 serde_json::from_slice(&fs::read(home.join("metadata.json")).unwrap()).unwrap();
-            let pkg = super::super::release_info(&metadata, "0.6.79")
+            let pkg = super::super::release_info(&metadata, "0.6.80")
                 .unwrap()
                 .unwrap()
                 .package
                 .unwrap();
             assert_eq!(pkg.version, CURRENT);
-            stage_update(&pkg, &installed, "0.6.79", |file| {
+            stage_update(&pkg, &installed, "0.6.80", |file| {
                 copy_verified(
                     &pkg,
                     fs::File::open(home.join("release.dmg")).unwrap(),

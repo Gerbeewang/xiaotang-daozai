@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.6.80"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 description = "岛仔 macOS 桌面伙伴与信息岛"

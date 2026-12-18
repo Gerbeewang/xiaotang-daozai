@@ -23,7 +23,7 @@ pub fn custom_credentials(account:&Account)->Option<relay::script::Credential>{
 
 fn endpoint(provider:Provider,source:&str)->Result<String,String>{
     if provider==Provider::RelayUrl{return relay::balance_url(source);}
-    if provider.relay(){return relay::site_url(source,provider==Provider::RelayCustom);}
+    if provider.relay(){return relay::validate_base_url(source);}
     match provider {
         Provider::DeepSeek|Provider::Vercel|Provider::Ai302|Provider::OpenCodeGo=>Ok(String::new()),
         Provider::OpenRouter=>match source {""|"key"=>Ok("key".into()),"account"=>Ok("account".into()),_=>Err("请选择 OpenRouter 密钥类型".into())},
@@ -303,15 +303,78 @@ impl Config {
         assert!(protect_secret(Provider::RelayCustom,&script,"","standalone-test-key",None).is_err());
     }
     #[test]
-    fn only_custom_scripts_accept_local_http(){
-        for host in ["localhost","127.0.0.1","[::1]"] {
-            let base=format!("http://{host}:8317/gateway");
-            assert_eq!(endpoint(Provider::RelayCustom,&format!("{base}/")).unwrap(),base);
-            for p in [Provider::NewApi,Provider::OneApi,Provider::Sub2Api,Provider::RelayGeneral] {
-                assert!(endpoint(p,&base).is_err());
+    fn http_relay_detects_refreshes_and_keeps_credentials_on_the_chosen_server() {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let observer = TcpListener::bind("127.0.0.1:0").unwrap();
+        observer.set_nonblocking(true).unwrap();
+        let origin = format!("http://localhost:{}",listener.local_addr().unwrap().port());
+        let other = format!("http://{}",observer.local_addr().unwrap());
+        let agent = ureq::AgentBuilder::new().proxy(ureq::Proxy::new(&other).unwrap())
+            .timeout(Duration::from_secs(2)).build();
+        let server = std::thread::spawn(move || {
+            for (path, token, body) in [
+                ("/tenant/user/balance", Some("fixture-key"), r#"{"balance":42,"unit":"USD"}"#),
+                ("/tenant/user/balance", Some("fixture-key"), r#"{"balance":40,"unit":"USD"}"#),
+                ("/v1/custom/balance/", Some("fixture-key"), r#"{"balance":38,"unit":"USD"}"#),
+                ("/tenant/api/user/self", Some("fixture-token"), r#"{"success":true,"data":{"id":42,"quota":550000,"used_quota":1000000}}"#),
+                ("/tenant/api/status", None, r#"{"success":true,"data":{"quota_per_unit":500000,"quota_display_type":"USD"}}"#),
+                ("/tenant/user/balance", Some("fixture-key"), ""),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+                assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+                let headers = lines.take_while(|s| !s.is_empty()).collect::<Vec<_>>().join("\n").to_lowercase();
+                if let Some(token) = token {
+                    assert!(headers.contains(&format!("authorization: bearer {token}")));
+                } else {
+                    assert!(!headers.contains("authorization:"));
+                }
+                if token == Some("fixture-token") {assert!(headers.contains("new-api-user: 42"));}
+                let status = if body.is_empty() {format!("302 Found\r\nLocation: {other}/elsewhere")} else {"200 OK".into()};
+                write!(stream,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
+        });
+        let source = format!("{origin}/tenant/v1");
+        let (kind, snapshot) = relay::detect_cancellable(|_|panic!("HTTP 必须直连"),&source,"fixture-key",||false).unwrap();
+        assert_eq!(kind,Kind::General);
+        assert_eq!(snapshot.relay.as_ref().unwrap().compact(),"42 USD");
+        let slot = "f".repeat(48);
+        vault::save(&slot,Provider::RelayGeneral,&source,"fixture-key").unwrap();
+        let connected = Connected {provider:Provider::RelayGeneral,source:source.clone(),alias:"模拟站点".into(),slot:slot.clone(),snapshot};
+        let mut config = Config::default();
+        config.connect_api(&connected,None).unwrap();
+        let mut account = config.accounts.remove(0);
+        assert_eq!(fetch(&agent,&account).unwrap().relay.unwrap().compact(),"40 USD");
+        account.source = source.replacen("http://","https://",1).into();
+        assert!(vault::load(&account).is_err());
+        vault::delete(&slot).unwrap();
+
+        let full = format!("{origin}/v1/custom/balance/");
+        assert_eq!(request(&agent,Provider::RelayUrl,&full,"fixture-key",None).unwrap().relay.unwrap().compact(),"38 USD");
+        let token = r#"{"access_token":"fixture-token","user_id":"42"}"#;
+        assert_eq!(request(&agent,Provider::NewApi,&source,token,None).unwrap().relay.unwrap().compact(),"1.1 USD");
+        let failure = request(&agent,Provider::RelayGeneral,&source,"fixture-key",None).unwrap_err().0;
+        assert!(failure.contains("重定向") && !failure.contains("fixture-key"));
+        server.join().unwrap();
+        assert_eq!(observer.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+    }
+    #[test]
+    fn explicit_http_applies_only_to_custom_relays() {
+        for host in ["localhost","127.0.0.1","[::1]","relay.example","10.3.2.1","192.168.1.1","[fd00::3]"] {
+            let base=format!("http://{host}:8317/gateway");
+            for p in [Provider::NewApi,Provider::OneApi,Provider::Sub2Api,Provider::RelayGeneral,Provider::RelayCustom] {
+                assert_eq!(endpoint(p,&format!("{base}/")).unwrap(),base);
+            }
+            let url=format!("{base}/balance/");
+            assert_eq!(endpoint(Provider::RelayUrl,&url).unwrap(), url);
         }
-        for bad in ["http://relay.example","http://192.168.1.1","http://localhost.example","http://127.0.0.2","ftp://localhost","http://user@localhost","http://localhost/?x=1","http://localhost/#x"] {
+        for p in Provider::BALANCES {
+            let Ok(source)=endpoint(p,"http://relay.example") else {continue;};
+            assert!(preset_url(p,&source).unwrap().starts_with("https://"));
+        }
+        for bad in ["ftp://localhost","http://user@localhost","http://localhost/?x=1","http://localhost/#x","http:/localhost"] {
             assert!(endpoint(Provider::RelayCustom,bad).is_err(),"{bad}");
         }
     }
