@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use daozai::app::{self, App, Cmd, Env, Options};
-use daozai::macos::{dialog, drag, system, tray, window};
+use daozai::macos::{dialog, drag, drop_target::DropTarget, system, tray, window};
 use daozai::poll_clock::PollClock;
 use daozai::smtc;
 use eframe::egui::{self, Color32, Pos2};
@@ -74,6 +74,7 @@ pub struct Shell {
     quota_at: PollClock,
     native: Option<window::Window>,
     drag: Option<drag::Monitor>,
+    drop_target: Option<DropTarget>,
     shelf_motion: Vec<egui::Event>,
     tray: Option<tray::Tray>,
     autostart: (daozai::model::AutostartState, PollClock),
@@ -161,6 +162,7 @@ impl Shell {
             quota_at: PollClock::default(),
             native,
             drag,
+            drop_target: window::island_window().as_deref().and_then(|w| DropTarget::new(w, &cc.egui_ctx)),
             shelf_motion: Vec::new(),
             tray,
             autostart: (tray::autostart_status(), PollClock::default()),
@@ -365,6 +367,7 @@ impl Shell {
 impl eframe::App for Shell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if input.viewport_id != egui::ViewportId::ROOT { return; }
+        if let Some(target) = &self.drop_target { target.input(input); }
         input.predicted_dt = self.interaction_interval.as_secs_f32();
         if !self.shelf_motion.is_empty() {
             input.events.splice(..0, self.shelf_motion.drain(..));
@@ -614,10 +617,13 @@ impl eframe::App for Shell {
         // ---- 命中区与穿透 ----
         // 岛体窗口本身不可激活，鼠标位置要每帧自己取；光标进入命中区时关掉穿透。
         let inside = !self.locked && env.cursor.is_some_and(|p| out.hit.contains(p) || out.notice_hit.is_some_and(|r| r.contains(p)));
+        // 从岛内按下时保留原有捕获，避免文件接收视图拦截置物架拖出和岛体换边。
+        let holding = self.drag.as_ref().is_some_and(drag::Monitor::holding);
+        let area = out.file_drop_zone.filter(|_| !self.locked && !holding).map(|r| r.union(out.hit));
+        let incoming = self.drop_target.as_mut().is_some_and(|target| target.update(area, scale, env.cursor));
         if let Some(native) = &mut self.native {
-            // 按下后即使指针先移出岛体也要保留鼠标捕获，直到 AppKit 接管或松手。
-            let holding = self.drag.as_ref().is_some_and(drag::Monitor::holding);
-            let passthrough = self.locked || (!holding && ((out.click_through && out.notice_hit.is_none()) || !inside));
+            let clickable = inside && (!out.click_through || out.notice_hit.is_some());
+            let passthrough = self.locked || !(holding || incoming || clickable);
             native.set_passthrough(passthrough);
             native.set_key_capable(out.editing && out.expanded && !self.locked);
             if self.placed && !self.locked {

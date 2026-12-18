@@ -426,8 +426,7 @@ fn window_infos() -> Option<Vec<WindowInfo>> {
             Some(number)
         };
         let Some(layer) = number(unsafe { kCGWindowLayer }).and_then(|n| n.to_i64()) else { continue };
-        // 桌面壁纸、屏保和系统保护层都不是应用全屏窗口。
-        if !(0..999).contains(&layer)
+        if layer < 0
             || number(unsafe { kCGWindowAlpha }).and_then(|n| n.to_f64()) == Some(0.0) { continue; }
         let Some(owner) = number(unsafe { kCGWindowOwnerPID }).and_then(|n| n.to_i64()) else { continue };
         let key = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds as *const _) };
@@ -450,22 +449,26 @@ fn fullscreen_layer(
 ) -> Option<NSWindowLevel> {
     let close = |a: f64, b: i32| (a - f64::from(b)).abs() <= 2.0;
     for window in windows {
-        if window.owner == own { continue; }
+        // 拖文件时 Finder 等应用会创建一张与屏幕等大的拖影窗口（层级 500）。
+        // 弹出菜单及以上的浮层不参与全屏判断，也不能遮掉下方真正的全屏窗口。
+        if window.owner == own || window.layer >= objc2_app_kit::NSPopUpMenuWindowLevel as i64 {
+            continue;
+        }
         let (x, y, w, h) = window.bounds;
         let foreground = Some(window.owner) == front;
         let covers = close(x, screen.left) && close(x + w, screen.right)
             && close(y + h, screen.bottom)
             && (close(y, screen.top) || close(y, screen.top + safe_top)
                 || foreground && close(y, menu_top));
-        if covers && (foreground || regular_app(window.owner)) {
+        // Dock 和窗口管理器也可能在前台铺满整屏，仍需确认其归属。
+        if covers && regular_app(window.owner) {
             return Some(window.layer as NSWindowLevel);
         }
-        // 不把前台普通窗口背后的无边框应用当作当前全屏，也不让小工具栏遮掉检测。
-        if foreground && window.layer == 0
-            && w > f64::from(screen.right - screen.left) * 0.5
-            && h > f64::from(screen.bottom - screen.top) * 0.5
-            && (x..x + w).contains(&(f64::from(screen.left + screen.right) * 0.5))
-            && (y..y + h).contains(&(f64::from(screen.top + screen.bottom) * 0.5))
+        // 前台普通窗口即使偏在角落，也会遮住本屏后方的全屏窗口。
+        // 排除细小工具条和仅在相邻显示器上的窗口。
+        if foreground && window.layer == 0 && w >= 160.0 && h >= 100.0
+            && (f64::from(screen.left)..f64::from(screen.right)).contains(&(x + w * 0.5))
+            && (f64::from(screen.top)..f64::from(screen.bottom)).contains(&(y + h * 0.5))
         {
             return None;
         }
@@ -538,7 +541,7 @@ mod fullscreen_tests {
         WindowInfo { owner, layer, bounds: (-1440.0, top, 1440.0, bottom - top) }
     }
     fn layer(windows: &[WindowInfo]) -> Option<NSWindowLevel> {
-        fullscreen_layer(windows, SCREEN, 32, SCREEN.top, Some(1), 2, |pid| pid == 3)
+        fullscreen_layer(windows, SCREEN, 32, SCREEN.top, Some(1), 2, |pid| matches!(pid, 1 | 3))
     }
 
     #[test]
@@ -553,13 +556,30 @@ mod fullscreen_tests {
     }
 
     #[test]
+    fn fullscreen_ignores_drag_images_even_when_owned_by_the_foreground_app() {
+        let drag = || window(1, 500, -40., 860.);
+        assert_eq!(layer(&[drag()]), None);
+        assert_eq!(layer(&[drag(), window(1, 0, -8., 803.)]), None);
+        assert_eq!(layer(&[drag(), window(3, 25, -40., 860.)]), Some(25));
+        assert_eq!(layer(&[window(1, 101, -40., 860.)]), None);
+        assert_eq!(fullscreen_layer(&[window(1, 20, -40., 860.)], SCREEN, 32, SCREEN.top,
+            Some(1), 2, |_| false), None);
+    }
+
+    #[test]
+    fn fullscreen_does_not_look_behind_a_small_foreground_window() {
+        let corner = WindowInfo { owner: 1, layer: 0, bounds: (-1400., 42., 380., 250.) };
+        assert_eq!(layer(&[corner, window(3, 0, -40., 860.)]), None);
+    }
+
+    #[test]
     fn fullscreen_avoids_notch_and_distinguishes_the_work_area() {
         assert_eq!(layer(&[window(1, 0, -8., 860.)]), Some(0));
         let full = Fullscreen { monitor: SCREEN, safe_top: 32, layer: 0 };
         assert_eq!(full.dock_bounds(), Bounds { top: -8, ..SCREEN });
         assert_eq!(layer(&[window(1, 0, -8., 803.)]), None);
         assert_eq!(layer(&[window(1, 0, -16., 860.)]), None);
-        assert_eq!(fullscreen_layer(&[window(1, 0, -16., 860.)], SCREEN, 0, -16, Some(1), 2, |_| false), Some(0));
+        assert_eq!(fullscreen_layer(&[window(1, 0, -16., 860.)], SCREEN, 0, -16, Some(1), 2, |_| true), Some(0));
         assert_eq!(layer(&[window(2, 0, -40., 860.), window(4, 0, -40., 860.)]), None);
         assert_eq!(layer(&[window(1, 0, 20., 800.), window(3, 0, -40., 860.)]), None);
         let split = WindowInfo { owner: 1, layer: 0, bounds: (-1440., -40., 720., 900.) };

@@ -5,6 +5,7 @@
 pub mod clipboard;
 pub mod dialog;
 pub mod drag;
+pub mod drop_target;
 pub mod media;
 pub mod system;
 pub mod tray;

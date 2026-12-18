@@ -35,7 +35,7 @@ pub fn defer_motion_after_press(events: &mut Vec<Event>) -> Vec<Event> {
     }
 }
 
-// winit 也将岛体注册成了文件接收方。禁止把自己的文件回投到置物架。
+// 置物架也能接收文件。禁止把自己的拖出会话回投到岛内。
 unsafe extern "C" fn operation(
     _: *mut AnyObject, _: Sel, _: *mut AnyObject, context: NSDraggingContext,
 ) -> NSDragOperation {
