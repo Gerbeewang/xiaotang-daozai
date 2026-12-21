@@ -1,9 +1,12 @@
 //! 系统性能：展开页、常驻徽标、侧边停靠与设置。
 //!
 //! 展开页先是总览：处理器、内存两张「玻璃液位」卡，磁盘和网络两张霓虹曲线卡；点哪张进哪类硬件的详情。
-//! 底部程序区左右两栏并排「CPU 最高」和「内存最多」，只看不点。
+//! 底部程序区左右两栏并排「CPU 最高」和「内存最多」，点按可选择具体进程并确认退出。
 //! 详情页是四个版式：顶部带迷你曲线的页签条，左侧大环与三行读数，右上主视图，右下三行列表。
 //! 质感取自玻璃格：染色的暗底、霓虹描边、底边发亮，格子里的细颗粒随负载闪烁。
+#[cfg(target_os = "macos")]
+mod process_actions;
+
 use crate::{
     app::{App, PERFORMANCE_PAGE},
     paint::{alpha, mix, Card, H},
@@ -936,6 +939,12 @@ impl App {
         if c.live {
             ctx.request_repaint_after(SHIMMER);
         }
+        #[cfg(target_os = "macos")]
+        let front = c;
+        #[cfg(target_os = "macos")]
+        let background = c.ghost();
+        #[cfg(target_os = "macos")]
+        let c = if self.performance.process_prompt.is_some() { &background } else { c };
         let view = self.performance_view();
         // 换到别的详情页时程序列表回到顶部；同一页收起再展开还停在原处。
         if view != self.performance.list_view {
@@ -963,6 +972,8 @@ impl App {
         if view != View::Overview {
             self.performance.last_detail = view;
         }
+        #[cfg(target_os = "macos")]
+        self.process_dialog(front);
     }
 
     // ---------- 总览 ----------
@@ -1045,7 +1056,7 @@ impl App {
 
     /// 总览底部的程序区：「CPU 最高」和「内存最多」并排，每栏前四名。
     /// 每行背后一条淡淡的液位条，长度是它占本栏第一名的比例；不需要排序，也不跳转。
-    fn programs_table(&self, c: &Card, r: &Reading) {
+    fn programs_table(&mut self, c: &Card, r: &Reading) {
         let [x, y, w, h] = APP_CARD;
         c.fill(x, y, w, h, 11., SURFACE);
         c.stroke(x + 0.5, y + 0.5, w - 1., h - 1., 10.5, 1., alpha(INK, 0.06));
@@ -1077,6 +1088,8 @@ impl App {
                 c.seg((left - 3. + lw - 0.7, row_y + 4.), (left - 3. + lw - 0.7, row_y + 14.), 1.2, alpha(mix(color, Color32::WHITE, 0.4), 0.8 * k));
                 let base = row_y + 13.;
                 program_icon(c, left, base - 10.5, 13., program, color);
+                #[cfg(target_os = "macos")]
+                let right = right - self.process_action(c, [left, base, right], program, view);
                 let tw = c.text_w(&text, 9.5, W::Bold);
                 program_name(c, (left + 18., base), right - left - 24. - tw, 9.5, program, (column, i));
                 c.text(right, base, &text, 9.5, W::Bold, INK, H::Right);
@@ -1206,7 +1219,7 @@ impl App {
     /// 程序排行：图标、名称、发光细条和数值；悬停的行有一层底色。还没有数据时显示一行灰字。
     #[allow(clippy::too_many_arguments)]
     /// `scroll` 为 `Some(滚过的行数)` 时整张列表都画出来、裁在 `limit` 行的窗口里，右边一条细滚动条；否则只画前 `limit` 名。
-    fn program_rows(&self, c: &Card, y: f32, limit: usize, programs: &[Process], scroll: Option<f32>, color: Color32, value: impl Fn(&Process) -> (f32, String)) {
+    fn program_rows(&mut self, c: &Card, view: View, y: f32, limit: usize, programs: &[Process], scroll: Option<f32>, color: Color32, value: impl Fn(&Process) -> (f32, String)) {
         if programs.is_empty() {
             c.text(COL_X, y + 20., crate::tr!("正在统计…", "Collecting data…"), 10., W::Regular, FAINT, H::Left);
             return;
@@ -1229,14 +1242,19 @@ impl App {
             let (amount, text) = value(program);
             let tint = mix(color, SURFACE, (i as f32 * 0.14).min(0.56));
             program_icon(c, COL_X, base - 10.5, 13., program, color);
-            program_name(c, (COL_X + 19., base), 94., 10., program, ("detail", i));
-            let bar_x = COL_X + 118.;
-            let len = (50. * amount / top).clamp(2., 50.);
-            c.fill(bar_x, base - 5., 50., 3., 1.5, alpha(color, 0.12));
+            let right = RIGHT;
+            #[cfg(target_os = "macos")]
+            let right = right - self.process_action(c, [COL_X, base, RIGHT], program, view);
+            let bar_end = (right - c.text_w(&text, 10., W::Bold) - 7.).min(COL_X + 168.);
+            let bar_x = (COL_X + 118.).min(bar_end - 26.);
+            program_name(c, (COL_X + 19., base), bar_x - COL_X - 24., 10., program, ("detail", i));
+            let width = bar_end - bar_x;
+            let len = (width * amount / top).clamp(2., width);
+            c.fill(bar_x, base - 5., width, 3., 1.5, alpha(color, 0.12));
             c.fill(bar_x, base - 5.5, len, 4., 2., alpha(tint, 0.25));
             c.fill(bar_x, base - 5., len, 3., 1.5, tint);
             c.circle(bar_x + len - 1.5, base - 3.5, 1.4, mix(tint, Color32::WHITE, 0.5));
-            c.text(RIGHT, base, &text, 10., W::Bold, INK, H::Right);
+            c.text(right, base, &text, 10., W::Bold, INK, H::Right);
         }
         // 细滚动条：轨道是窗口的高度，滑块长度是可见行占全部的比例。
         if scroll.is_some() && total > limit {
@@ -1267,7 +1285,7 @@ impl App {
         c.seg((COL_X, mid), (RIGHT, mid), 1., GRID);
     }
 
-    fn performance_cpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
+    fn performance_cpu(&mut self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "cpu", r.cpu, &percent(r.cpu), crate::tr!("占用", "Usage"), color);
         let user = r.cpu.zip(r.cpu_kernel).map(|(all, kernel)| (all - kernel).max(0.));
         self.hero_rows(c, [
@@ -1286,10 +1304,10 @@ impl App {
         self.core_bars(c, [COL_X, 186., COL_W, 26.], 32, Some(t));
         self.section(c, LIST_Y, crate::tr!("占用最高的程序", "Top apps by CPU"), "", FAINT);
         let offset = self.list_offset(c, View::Cpu, r.by_cpu.len());
-        self.program_rows(c, LIST_Y, LIST_ROWS, &r.by_cpu, Some(offset), color, |p| (p.cpu, format!("{:.1}%", p.cpu)));
+        self.program_rows(c, View::Cpu, LIST_Y, LIST_ROWS, &r.by_cpu, Some(offset), color, |p| (p.cpu, format!("{:.1}%", p.cpu)));
     }
 
-    fn performance_memory(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
+    fn performance_memory(&mut self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "memory", r.ram(), &percent(r.ram()), crate::tr!("已用", "Used"), color);
         let (used, total) = r.memory.unwrap_or((0, 0));
         self.hero_rows(c, [
@@ -1387,7 +1405,7 @@ impl App {
         self.section(c, 182., crate::tr!("最近一分钟", "Last minute"), &peak, FAINT);
         self.trend(c, |s| s.ram(), 100., color, [COL_X, 188., COL_W, 28.]);
         self.section(c, LIST_Y, crate::tr!("占用内存最多的程序", "Top apps by memory"), "", FAINT);
-        self.program_rows(c, LIST_Y, LIST_ROWS, &r.by_memory, Some(offset), color, |p| (p.memory as f32, bytes(p.memory)));
+        self.program_rows(c, View::Memory, LIST_Y, LIST_ROWS, &r.by_memory, Some(offset), color, |p| (p.memory as f32, bytes(p.memory)));
     }
 
     fn performance_disk(&self, c: &Card, r: &Reading, color: Color32, t: f64) {

@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::process::Command;
 use std::time::Instant;
 
-use super::{Process, Reading, Volume};
+use super::{process::{Instance, StartTime}, Process, Reading, Volume};
+
+type ProcessTimes = HashMap<(i32, Option<StartTime>), u64>;
 
 /// 仅请求本进程的分配器归还闲置页面。返回值是分配器的实际报告，
 /// 不以整机用量的两次采样之差估算，也不需要管理员权限。
@@ -26,7 +28,7 @@ pub(super) struct Sampler {
     /// 上一次各块存储设备的累计读写字节与采样时刻。
     disk: Option<(Instant, [u64; 2])>,
     /// 上一次各进程的 CPU 时间与采样时刻；只在展开页打开时保留。
-    processes: Option<(Instant, HashMap<u32, u64>)>,
+    processes: Option<(Instant, ProcessTimes)>,
 }
 
 impl Sampler {
@@ -79,33 +81,42 @@ impl Sampler {
 
     fn read_processes(&mut self, now: Instant, r: &mut Reading) {
         let mut current = HashMap::new();
-        let mut programs: HashMap<String, (Process, u64)> = HashMap::new();
+        let mut programs: HashMap<String, Vec<Instance>> = HashMap::new();
         for entry in process_table() {
-            current.insert(entry.pid, entry.cpu_time);
+            let mut instance = Instance::reading(entry.pid, entry.instant_cpu, entry.memory);
+            let key = (entry.pid, instance.started());
+            current.insert(key, entry.cpu_time);
             // ps 的时间单位为百分之一秒，差值除以秒数即单核百分比。
-            let cpu = self.processes.as_ref().and_then(|(at, previous)| {
+            instance.cpu = self.processes.as_ref().and_then(|(at, previous)| {
                 let elapsed = now.saturating_duration_since(*at).as_secs_f64();
-                let ticks = entry.cpu_time.checked_sub(*previous.get(&entry.pid)?)?;
+                let ticks = entry.cpu_time.checked_sub(*previous.get(&key)?)?;
                 (elapsed > 0.).then(|| (ticks as f64 / elapsed) as f32)
             }).unwrap_or(entry.instant_cpu);
-            // 合并同名进程，保留其中占用内存最多的进程号。
-            let (row, largest) = programs.entry(entry.name).or_default();
-            if entry.memory >= *largest {
-                *largest = entry.memory;
-                row.pid = entry.pid as usize;
-            }
-            row.cpu += cpu;
-            row.memory += entry.memory;
+            programs.entry(entry.name).or_default().push(instance);
         }
         self.processes = Some((now, current));
-        let mut rows: Vec<_> = programs.into_iter().map(|(name, (mut row, _))| {
-            row.name = name;
-            row
+        let mut rows: Vec<_> = programs.into_iter().map(|(name, mut instances)| {
+            instances.sort_by_key(|p| p.pid);
+            Process {
+                name,
+                cpu: instances.iter().map(|p| p.cpu).sum(),
+                memory: instances.iter().map(|p| p.memory).sum(),
+                instances: instances.into(),
+                ..Default::default()
+            }
         }).collect();
-        rows.sort_by_key(|p| (std::cmp::Reverse(p.memory), p.pid));
+        rows.sort_by_key(|p| (std::cmp::Reverse(p.memory), p.instances[0].pid));
+        for p in rows.iter_mut().take(super::LIST_LEN) {
+            std::sync::Arc::make_mut(&mut p.instances).iter_mut().for_each(Instance::resolve);
+        }
         r.by_memory = rows.iter().take(super::LIST_LEN).cloned().collect();
         rows.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
         rows.truncate(super::LIST_LEN);
+        for p in &mut rows {
+            if !r.by_memory.iter().any(|m| m.name == p.name) {
+                std::sync::Arc::make_mut(&mut p.instances).iter_mut().for_each(Instance::resolve);
+            }
+        }
         r.by_cpu = rows;
     }
 }
@@ -316,7 +327,7 @@ fn disk_rates(prev: &[u64; 2], cur: &[u64; 2], secs: f64) -> [Option<f32>; 2] {
 // ---------------------------------------------------------------- 进程
 
 struct ProcessEntry {
-    pid: u32,
+    pid: i32,
     name: String,
     memory: u64,
     /// 累计 CPU 时间（1/100 秒）。
@@ -336,27 +347,24 @@ fn process_table() -> Vec<ProcessEntry> {
         return Vec::new();
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(pid) = fields.next().and_then(|v| v.parse::<u32>().ok()) else { continue };
-        // 常驻内存单位是 KB。
-        let Some(memory) = fields.next().and_then(|v| v.parse::<u64>().ok()) else { continue };
-        let Some(time) = fields.next() else { continue };
-        let Some(instant_cpu) = fields.next().and_then(|v| v.parse::<f32>().ok()) else { continue };
-        let name: String = fields.collect::<Vec<_>>().join(" ");
-        if name.is_empty() {
-            continue;
-        }
-        out.push(ProcessEntry {
-            pid,
-            name: short_name(&name),
-            memory: memory * 1024,
-            cpu_time: parse_ps_time(time),
-            instant_cpu,
-        });
-    }
-    out
+    text.lines().filter_map(process_entry).collect()
+}
+
+fn process_entry(line: &str) -> Option<ProcessEntry> {
+    // 只拆分前四列，避免把可执行文件名中的连续空格改成单个空格。
+    let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let (memory, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+    let (time, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+    let (cpu, name) = rest.trim_start().split_once(char::is_whitespace)?;
+    let name = short_name(name.trim_start());
+    if name.is_empty() { return None; }
+    Some(ProcessEntry {
+        pid: pid.parse().ok()?,
+        name,
+        memory: memory.parse::<u64>().ok()?.checked_mul(1024)?,
+        cpu_time: parse_ps_time(time),
+        instant_cpu: cpu.parse().ok()?,
+    })
 }
 
 /// `ps` 的时间格式：`MM:SS.ss` 或 `HH:MM:SS`。
@@ -435,6 +443,14 @@ fn volume_info(mount: &str, flags: u32, total: u64, available: u64) -> Option<Vo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_entry_preserves_spaces_and_units() {
+        let row = process_entry("  455  2100   00:02.50  19.3  /Applications/Example  Helper").unwrap();
+        assert_eq!(row.name, "Example  Helper");
+        assert_eq!((row.pid, row.memory, row.cpu_time, row.instant_cpu), (455, 2100 * 1024, 250, 19.3));
+        assert!(process_entry("  455  21  00:02.50  24.1  ").is_none());
+    }
 
     #[test]
     fn apfs_capacity_uses_shared_free_space_and_preserves_volume_names() {

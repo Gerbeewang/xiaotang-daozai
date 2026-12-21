@@ -2328,6 +2328,71 @@ fn shelf_text_drop_does_not_enable_history_or_touch_files() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn performance_process_actions_keep_target_across_refresh_and_require_confirmation() {
+    use crate::app::PERFORMANCE_PAGE;
+    use crate::performance::{process::Instance, Process, View};
+    use std::os::unix::process::ExitStatusExt;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.performance.fixed_readings = true;
+    h.app.set_page_visible(PERFORMANCE_PAGE, true);
+    h.app.show_page(PERFORMANCE_PAGE);
+    h.hover(H::local(160., 125.), 0.8);
+    let mut one = std::process::Command::new("/bin/sleep").arg("15").spawn().unwrap();
+    let mut two = std::process::Command::new("/bin/sleep").arg("15").spawn().unwrap();
+    let first = Instance::sample(one.id() as i32, 72., 4000000);
+    let second = Instance::sample(two.id() as i32, 18., 9000000);
+    let group = Process {
+        name: "sleep".into(), cpu: 90., memory: 13000000,
+        instances: vec![first, second].into(), ..Default::default()
+    };
+    let readonly = Process {
+        name: "launchd".into(),
+        instances: vec![Instance::sample(1, 0., 123)].into(), ..Default::default()
+    };
+    h.app.performance.latest.by_cpu = vec![group.clone(), readonly.clone()];
+    h.app.performance.latest.by_memory = vec![group, readonly.clone()];
+    let selected = |h: &H| h.app.performance.process_prompt.as_ref().map(|p| p.selected().pid);
+    let cpu = H::local(162., 263.);
+    let ram = H::local(349., 263.);
+    h.click(H::local(110., 284.));
+    assert_eq!(selected(&h), None, "系统进程只读");
+    h.click(cpu);
+    assert_eq!(selected(&h), Some(one.id() as i32));
+    h.click(H::local(325., 81.));
+    assert_eq!(selected(&h), Some(two.id() as i32));
+    h.click_text("取消");
+    assert_eq!(selected(&h), None);
+    h.click(ram);
+    assert_eq!(selected(&h), Some(two.id() as i32));
+    h.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    assert_eq!(selected(&h), None);
+    assert_eq!(h.app.debug_state(), (PERFORMANCE_PAGE, true));
+    for view in [View::Memory, View::Cpu] {
+        h.app.performance.view = Some(view);
+        h.hover(H::local(220., 249.), 0.55);
+        h.click(H::local(224., 249.));
+        let expected = if view == View::Cpu { one.id() } else { two.id() };
+        assert_eq!(selected(&h), Some(expected as i32));
+        if view == View::Memory {
+            h.click(H::local(72., 268.));
+            assert_eq!(selected(&h), None);
+        }
+    }
+    h.app.performance.latest.by_cpu = vec![readonly];
+    h.frame(vec![]);
+    assert_eq!(selected(&h), Some(one.id() as i32), "排行刷新不能改变已确认的目标");
+    assert!(one.try_wait().unwrap().is_none() && two.try_wait().unwrap().is_none());
+    h.click_text("结束进程");
+    assert!(h.app.performance.process_prompt.is_none());
+    assert_eq!(one.wait().unwrap().signal(), Some(libc::SIGTERM));
+    assert!(two.try_wait().unwrap().is_none());
+    two.kill().unwrap();
+    two.wait().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn performance_release_memory_works_in_both_views_and_keeps_shelf_data() {
     use crate::{app::PERFORMANCE_PAGE, performance::View};
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -12920,6 +12985,7 @@ fn performance_program_list_scrolls_under_the_wheel_without_turning_pages() {
     use crate::{app::PERFORMANCE_PAGE,performance::{Process,View},performance_ui::list_area};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
+    h.app.performance.fixed_readings = true;
     h.app.set_page_visible(PERFORMANCE_PAGE,true);
     h.app.show_page(PERFORMANCE_PAGE);
     h.app.performance.view=Some(View::Memory);

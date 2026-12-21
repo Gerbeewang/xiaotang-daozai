@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) mod process;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
@@ -185,7 +187,7 @@ impl View {
     }
 }
 
-/// 一个程序（同名进程合并）在最近一秒的处理器占用和私有内存。
+/// 排行榜按名称合计，结束进程时必须再定位到具体实例。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Process {
     /// 系统采样的原始映像名，保留扩展名及其大小写。
@@ -193,9 +195,8 @@ pub(crate) struct Process {
     pub system_title: Option<&'static str>,
     pub cpu: f32,
     pub memory: u64,
-    /// 同名进程里内存最多的那个进程，用来查找程序文件。
-    pub pid: usize,
-    pub created: i64,
+    #[cfg(target_os = "macos")]
+    pub instances: std::sync::Arc<[process::Instance]>,
     pub presentation: ProcessPresentation,
 }
 
@@ -293,6 +294,9 @@ pub(crate) struct MemoryRelease {
 
 #[derive(Default)]
 pub(crate) struct Monitor {
+    /// 交互测试使用自己的进程表，不连接本机实时排行榜。
+    #[cfg(test)]
+    pub(crate) fixed_readings: bool,
     pub latest: Reading,
     pub history: VecDeque<(Instant, Reading)>,
     /// 岛内正在看的页面；切到别的页面或点常驻指标时清空，下次展开回到设置里选的页面。
@@ -306,6 +310,8 @@ pub(crate) struct Monitor {
     worker: Option<MacWorker>,
     #[cfg(target_os = "macos")]
     pub(crate) release: Option<MemoryRelease>,
+    #[cfg(target_os = "macos")]
+    pub(crate) process_prompt: Option<process::Prompt>,
 }
 
 /// macOS 的后台采样线程：每秒采一轮，界面可见时才请求重绘。
@@ -386,6 +392,8 @@ impl Monitor {
     }
 
     pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, ctx: &egui::Context) {
+        #[cfg(test)]
+        if self.fixed_readings { return; }
         #[cfg(target_os = "macos")]
         {
             if !enabled {
@@ -397,6 +405,10 @@ impl Monitor {
             let worker = self.worker.get_or_insert_with(|| MacWorker::start(ctx.clone(), visible, detail));
             worker.visible.store(visible, std::sync::atomic::Ordering::Relaxed);
             worker.detail.store(detail, std::sync::atomic::Ordering::Relaxed);
+            // 点击期间保留按下时显示的排行。后台仍持续采样，下一帧再消费排队的读数。
+            if detail && ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                return;
+            }
             let now = Instant::now();
             let mut queue = worker.samples.lock().unwrap();
             let Some((_, last)) = queue.back().cloned() else {

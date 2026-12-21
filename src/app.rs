@@ -2941,6 +2941,13 @@ impl App {
         let island_prompt_pending = self.plugins.island_prompt_pending();
         #[cfg(not(feature="sdk-js"))]
         let island_prompt_pending = false;
+        #[cfg(target_os = "macos")]
+        let island_prompt_pending = island_prompt_pending || self.performance.process_prompt.is_some();
+        #[cfg(target_os = "macos")]
+        if self.performance.process_prompt.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.performance.process_prompt = None;
+        }
         let editing = self.is_editing();
         let scrolling_todo_editor = self.page == TODO_PAGE && self.editing.is_some()
             && env.cursor.is_some_and(|pointer| {
@@ -3057,6 +3064,10 @@ impl App {
         };
         let want = want && !hotkey_closed;
         self.morph(want, hotkey_closed, env.t, dt);
+        #[cfg(target_os = "macos")]
+        if !self.open || env.screen_locked || self.page != PERFORMANCE_PAGE {
+            self.performance.process_prompt = None;
+        }
         #[cfg(feature="sdk-js")]
         if !self.open || env.screen_locked {
             if let Some(saved) = self.pinned_return_page.take() {
@@ -4921,7 +4932,7 @@ impl App {
             PERFORMANCE_PAGE => {
                 self.page_performance(c);
                 #[cfg(target_os = "macos")]
-                if self.memory_release_button(&actions) {
+                if self.performance.process_prompt.is_none() && self.memory_release_button(&actions) {
                     // 只丢弃可重建的预览与排版缓存。保留原文件、剪贴板、邮件和采样曲线。
                     let before = crate::resources::snapshot().map(|s| s.private_bytes);
                     let cleared = self.icons.release_previews() + self.mail_lines_cache.len()
