@@ -119,4 +119,4 @@ bash scripts/package-macos.sh
 
 感谢「悬浮云」皮肤作者啵（[@hanhb123](https://github.com/hanhb123)）、egui／eframe、Rust 社区及提供素材的开源项目。可在 **设置 → 关于 → 支持作者** 分别请原作者小唐或二开作者 Gerbee 喝杯咖啡。支持完全自愿，不影响功能使用。
 
-岛仔原创代码采用 [MIT License](LICENSE)。第三方依赖、图标及品牌标识沿用各自的许可或权利声明，MIT 许可不授予第三方商标使用权。详见[第三方声明](THIRD_PARTY_NOTICES.txt)和[依赖说明](docs/DEPENDENCIES.md)。
+本仓库中 Gerbee 的 macOS 分支原创贡献采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`），上游原项目代码保留原 [MIT License](LICENSE)。第三方依赖、图标及品牌标识沿用各自的许可或权利声明，本许可不授予第三方商标使用权。详见[第三方声明](THIRD_PARTY_NOTICES.txt)和[依赖说明](docs/DEPENDENCIES.md)。

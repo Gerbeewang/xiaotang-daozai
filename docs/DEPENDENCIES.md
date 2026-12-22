@@ -1,6 +1,6 @@
 # 依赖与第三方许可
 
-岛仔原创代码采用 MIT。第三方依赖、字体、图标及品牌标识遵循各自许可；MIT 不授予第三方商标权。完整归属及许可文本见 [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt)。
+本仓库 macOS 分支原创贡献采用 MIT + NO CLAUDE License (MITNC-1.0)（`LicenseRef-MITNC-1.0`），上游原项目代码保留原 MIT 许可。第三方依赖、字体、图标及品牌标识遵循各自许可；上述许可均不授予第三方商标权。完整归属及许可文本见 [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt)。
 
 ## 本地补丁
 

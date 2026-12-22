@@ -2,7 +2,7 @@
 name = "daozai"
 version = "1.2.0"
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"
 description = "岛仔 macOS 桌面伙伴与信息岛"
 repository = "https://github.com/Gerbeewang/xiaotang-daozai"
 default-run = "daozai"

@@ -46,4 +46,4 @@ cargo test --locked --lib updates::tests::live_update_check -- --ignored --exact
 
 修复问题时请提供能复现的测试，界面变更请附上已遮挡私人信息的截图。不要提交个人配置、授权码、Cookie、编译产物或真实账号数据。
 
-源码贡献沿用仓库的 [MIT 许可](LICENSE)。第三方素材请注明来源和许可，保留第三方依赖的原始版权声明。
+源码贡献沿用仓库的 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（上游原项目部分保留原 MIT 许可）。第三方素材请注明来源和许可，保留第三方依赖的原始版权声明。
