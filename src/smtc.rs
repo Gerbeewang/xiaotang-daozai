@@ -53,6 +53,15 @@ impl NowPlaying {
     }
 
     pub fn is_music(&self)->bool {self.kind()==MediaKind::Music}
+
+    /// 浏览器只提供标题时可单独显示播放控件，不把标题当成歌曲搜索。
+    pub(crate) fn browser_audio(&self)->bool {
+        if self.playback_type!=MediaKind::Music || self.title.trim().is_empty() || self.kind()==MediaKind::Video {
+            return false;
+        }
+        let source=self.source.to_ascii_lowercase();
+        !source.contains("webview") && browser_source(&source)
+    }
 }
 
 type ArtworkRequest=(String,Box<dyn FnOnce()->Option<Vec<u8>>+Send>);
@@ -73,6 +82,7 @@ impl ArtworkWorker {
 
 #[derive(Default)]
 struct ArtworkCache {
+    browser_audio: bool,
     key: String,
     bytes: Vec<u8>,
     image: Option<Arc<eframe::egui::ColorImage>>,
@@ -163,7 +173,7 @@ fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
 /// macOS：所有播放器共用异步封面缓存，进度轮询不携带图片。
 #[cfg(target_os = "macos")]
 fn query(artwork:&mut ArtworkCache) -> Option<NowPlaying> {
-    let raw=crate::macos::media::now_playing()?;
+    let raw=crate::macos::media::now_playing_with_browser(artwork.browser_audio)?;
     let sampled_at=Some(std::time::Instant::now());
     let key=format!("{:?}",(&raw.bundle,&raw.title,&raw.artist,&raw.album,raw.song_id));
     let track=raw.clone();
@@ -400,6 +410,7 @@ impl MediaMemory {
 }
 
 pub struct Poller {
+    browser_audio:Arc<std::sync::atomic::AtomicBool>,
     enabled:Arc<std::sync::atomic::AtomicBool>,stop:Arc<std::sync::atomic::AtomicBool>,worker:Option<std::thread::JoinHandle<()>>,
     interval_ms:Arc<std::sync::atomic::AtomicU32>,
 }
@@ -412,6 +423,11 @@ pub const POLL_BACKGROUND:Duration=Duration::from_millis(1000);
 /// 没有任何播放器在放时，按请求间隔的 4 倍再放慢，限制在 1～2 秒。
 fn idle_interval(requested:u32)->u32{requested.saturating_mul(4).clamp(1000,2000)}
 impl Poller {
+    pub fn set_browser_audio(&self,on:bool) {
+        if self.browser_audio.swap(on,std::sync::atomic::Ordering::Relaxed)!=on {
+            if let Some(worker)=&self.worker {worker.thread().unpark();}
+        }
+    }
     pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){if self.enabled.swap(enabled,order)!=enabled { if let Some(worker)=&self.worker{worker.thread().unpark();} }}
     /// 调整采样间隔；变快时立即唤醒采样线程补查一次，展开音乐页或点控制按钮后马上看到最新状态。
     pub fn set_interval(&self,interval:Duration){
@@ -429,6 +445,8 @@ impl Drop for Poller {
 
 /// 后台线程：刷新正在播放；持有者销毁后停止，不在界面线程等待播放器响应。
 pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
+    let browser_audio=Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let browser_pref=browser_audio.clone();
     let enabled=Arc::new(std::sync::atomic::AtomicBool::new(true));
     let active=enabled.clone();
     let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));let stopped=stop.clone();
@@ -444,6 +462,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
                 if let Ok(mut current)=state.lock(){if !current.title.is_empty(){*current=NowPlaying::default();ctx.request_repaint();}}
                 std::thread::park_timeout(Duration::from_millis(250));continue;
             }
+            artwork.browser_audio=browser_pref.load(std::sync::atomic::Ordering::Relaxed);
             let mut np=query(&mut artwork).unwrap_or_default();
             memory.update(&mut np,std::time::Instant::now());
             playback_clock.update(&mut np);
@@ -464,7 +483,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
             std::thread::park_timeout(Duration::from_millis(wait.into()));
         }
     });
-    Poller{enabled,stop,worker,interval_ms}
+    Poller{enabled,stop,worker,interval_ms,browser_audio}
 }
 
 #[cfg(test)]

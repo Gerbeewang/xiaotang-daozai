@@ -74,8 +74,62 @@ fn preview_image(width:usize,height:usize,pixels:Vec<u8>)->Option<ColorImage>{
     Some(ColorImage::from_rgba_premultiplied([image.width()as usize,image.height()as usize],image.as_raw()))
 }
 
-fn file_icon(_path: &Path, _is_dir: bool) -> Option<ColorImage> {
+fn file_icon(path: &Path, is_dir: bool) -> Option<ColorImage> {
+    if is_dir && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) {
+        return app_bundle_icon(path);
+    }
     None
+}
+
+pub(crate) fn app_icon(path: &Path) -> Option<ColorImage> {
+    app_bundle_icon(path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn launcher_icon(path: &Path) -> Option<ColorImage> {
+    app_bundle_icon(path)
+}
+
+fn app_bundle_icon(app_bundle: &Path) -> Option<ColorImage> {
+    let resources = app_bundle.join("Contents/Resources");
+    let entries = std::fs::read_dir(&resources).ok()?;
+    let mut best: Option<(usize, ColorImage)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("icns")) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        if bytes.len() < 16 || &bytes[..4] != b"icns" {
+            continue;
+        }
+        let mut offset = 8usize;
+        while offset + 8 <= bytes.len() {
+            let chunk_len = u32::from_be_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+            if chunk_len < 8 || offset + chunk_len > bytes.len() {
+                break;
+            }
+            let payload = &bytes[offset + 8..offset + chunk_len];
+            if payload.starts_with(b"\x89PNG\r\n\x1a\n") {
+                if let Ok(decoded) = image::load_from_memory_with_format(payload, image::ImageFormat::Png) {
+                    let area = (decoded.width() as usize) * (decoded.height() as usize);
+                    if best.as_ref().is_none_or(|(prev, _)| area > *prev) {
+                        let rgba = decoded.thumbnail(96, 96).to_rgba8();
+                        let img = ColorImage::from_rgba_unmultiplied(
+                            [rgba.width() as usize, rgba.height() as usize],
+                            rgba.as_raw(),
+                        );
+                        best = Some((area, img));
+                    }
+                }
+            }
+            offset += chunk_len;
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best.map(|(_, img)| img)
 }
 
 #[cfg(test)]

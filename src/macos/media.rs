@@ -45,8 +45,12 @@ fn running_id(id: &str) -> bool {
 }
 
 pub fn now_playing() -> Option<Raw> {
+    now_playing_with_browser(false)
+}
+
+pub fn now_playing_with_browser(browser_audio: bool) -> Option<Raw> {
     // 先尊重控制中心正在播放的会话。原生脚本补充音量等字段。
-    let active = remote::active();
+    let active = remote::active_with_browser(browser_audio);
     if active.as_ref().is_some_and(|track|track.playing) {
         return active.map(|track| {
             let source = match track.source.as_str() { MUSIC=>MUSIC, SPOTIFY=>SPOTIFY, _=>return track };

@@ -35,6 +35,27 @@ pub fn pick_files(multiple: bool) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+/// 弹出应用选择面板（将 `.app` 包视作可直接选择的应用条目）。
+pub fn pick_app() -> Result<Option<PathBuf>, String> {
+    let mtm = mtm();
+    let panel = unsafe { NSOpenPanel::openPanel(mtm) };
+    unsafe {
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setTreatsFilePackagesAsDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setResolvesAliases(true);
+        let apps = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str("/Applications"));
+        panel.setDirectoryURL(Some(&apps));
+    }
+    let response = unsafe { panel.runModal() };
+    if response != NSModalResponseOK {
+        return Ok(None);
+    }
+    let urls = unsafe { panel.URLs() };
+    Ok(urls.iter().next().and_then(|url| unsafe { url.path() }.map(|p| PathBuf::from(p.to_string()))))
+}
+
 /// 把文字交给系统通知中心。
 pub fn notify(title: &str, body: &str) {
     let script = format!(

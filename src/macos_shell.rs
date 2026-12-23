@@ -106,6 +106,7 @@ impl Shell {
         let media = smtc::shared();
         let media_enabled = smtc::spawn_poller(media.clone(), cc.egui_ctx.clone());
         media_enabled.store(app.settings.visible_pages[0], std::sync::atomic::Ordering::Relaxed);
+        media_enabled.set_browser_audio(app.settings.browser_audio);
         let tray = tray::Tray::start(tray::State {
             pet: app.settings.pet,
             minimal: app.settings.minimal,
@@ -291,6 +292,11 @@ impl Shell {
             }
         }
         let (clock, today, date) = local_now();
+        let shown = self
+            .app
+            .settings
+            .clock_zone()
+            .map(|tz| daozai::clock_zone::ShownTime::new(daozai::clock_zone::now_in(tz)));
         // 电量变化很慢，每 5 秒读一次就够。
         if self.sys.2.ready(Duration::from_secs(5)) {
             let (b, c) = system::read_power();
@@ -337,12 +343,13 @@ impl Shell {
             clock,
             today,
             date,
+            shown,
             battery: self.sys.0,
             charging: self.sys.1,
             network: Some(self.system_state.network),
             cursor,
             desktop_cursor,
-            primary_down: self.app.dragging_position().then(window::primary_button_down),
+            primary_down: self.app.needs_drag_input().then(window::primary_button_down),
             cancel_position_drag: false,
             idle_seconds: system::idle_seconds(),
             screen_locked: self.locked,
@@ -417,6 +424,7 @@ impl eframe::App for Shell {
             );
         }
         self.media_enabled.store(music_on && !guarded, std::sync::atomic::Ordering::Relaxed);
+        self.media_enabled.set_browser_audio(self.app.settings.browser_audio);
         if !music_on {
             self.seek_rx = None;
             self.music_volume_rx = None;
@@ -433,22 +441,38 @@ impl eframe::App for Shell {
 
         // ---- 屏幕与定位 ----
         // 岛体大小只作用于主窗口：画布的逻辑尺寸不变，按倍率提高像素密度。
-        let island_scale = self.app.settings.island_scale();
+        let refresh = self.placement_at.ready(Duration::from_secs(1)) || self.app.displays.is_empty();
+        if refresh {
+            self.placement_at = PollClock::now();
+            self.app.displays = window::connected();
+        }
+        let cursor_point = window::cursor_position().map(|(x, y)| (x.round() as i32, y.round() as i32));
+        self.app.set_cursor_display(daozai::follow_display::display_at(&self.app.displays, cursor_point));
+        let target_display_id = self.app.island_display_id().to_owned();
+        if !refresh && self.placement_key.0 != target_display_id {
+            self.placement_at = PollClock::now();
+            self.app.displays = window::connected();
+            self.app.set_cursor_display(daozai::follow_display::display_at(&self.app.displays, cursor_point));
+        }
+        let display = daozai::display_layout::selected(&self.app.displays, &target_display_id).cloned();
+        let island_scale = display.as_ref().map_or_else(
+            || self.app.settings.island_scale(),
+            |d| self.app.island_scale_on(d, ctx.zoom_factor()),
+        );
         eframe::set_root_viewport_scale(island_scale);
         let scale = island_scale * ctx.zoom_factor();
         let offset = self.app.placement_offset();
+        let requested_width = self.app.requested_horizontal_width();
+        let width_changed = (self.horizontal_width - requested_width).abs() > 0.5;
+        if width_changed {
+            self.horizontal_width = requested_width;
+        }
         let placement_key = (
-            self.app.settings.display_id.clone(),
+            target_display_id,
             (offset * 10000.0).round() as i32,
             self.app.settings.dock,
             self.app.settings.avoids_top_bar(),
         );
-        let refresh = self.placement_at.ready(Duration::from_secs(1));
-        if refresh || self.placement_key.0 != placement_key.0 {
-            self.placement_at = PollClock::now();
-            self.app.displays = window::connected();
-        }
-        let display = daozai::display_layout::selected(&self.app.displays, &self.app.settings.display_id).cloned();
         if let Some(display) = &display {
             self.interaction_interval = display.interaction_interval();
         }
@@ -462,7 +486,7 @@ impl eframe::App for Shell {
             Some(full) => full.dock_bounds(),
             None => d.dock_bounds(self.app.settings.dock, self.app.settings.avoids_top_bar()),
         });
-        if !self.placed || refresh || self.placement_scale != scale || self.placement_key != placement_key
+        if !self.placed || refresh || width_changed || self.placement_scale != scale || self.placement_key != placement_key
             || fullscreen != previous_fullscreen
         {
             self.placement_scale = scale;
@@ -712,9 +736,9 @@ impl eframe::App for Shell {
                     Ok(_) => {}
                     Err(e) => self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}"; e)),
                 },
-                Cmd::DragFile(_) | Cmd::DragText(_) => {
+                Cmd::DragFiles(_) | Cmd::DragText(_) => {
                     let result = match (&self.drag, cmd) {
-                        (Some(monitor), Cmd::DragFile(path)) => monitor.drag_file(&path),
+                        (Some(monitor), Cmd::DragFiles(paths)) => monitor.drag_files(&paths),
                         (Some(monitor), Cmd::DragText(text)) => monitor.drag_text(&text),
                         _ => Err(daozai::tr!("原生拖拽不可用", "Native drag is unavailable").into()),
                     };
@@ -782,13 +806,14 @@ impl eframe::App for Shell {
                     self.app.say(daozai::tr!("已复制", "Copied"));
                 }
                 Cmd::Notify(title, body, sound) => {
-                    if sound == app::NotificationSound::Health {
+                    if sound != app::NotificationSound::Silent {
                         system::play_sound("Glass");
                     }
                     if self.app.settings.system_notify {
                         dialog::notify(App::notification_title(&title), App::notification_body(&title, &body).as_ref());
                     }
                 }
+                Cmd::PlayReminderSound => system::play_sound("Glass"),
                 Cmd::RequestNotifications | Cmd::RequestQqNotifications => {
                     self.app.listener_status = daozai::tr!("当前版本暂不支持消息提醒", "Message reminders are unavailable in this version").into();
                 }

@@ -67,6 +67,10 @@ fn invoke(args: &[&str]) -> Option<Vec<u8>> {
 }
 
 fn parse(value: &serde_json::Value) -> Option<Raw> {
+    parse_with_browser(value, false)
+}
+
+fn parse_with_browser(value: &serde_json::Value, browser_audio: bool) -> Option<Raw> {
     let text = |field: &str| value[field].as_str().unwrap_or_default().trim();
     let parent = text("parentApplicationBundleIdentifier");
     let client = text("bundleIdentifier");
@@ -93,7 +97,7 @@ fn parse(value: &serde_json::Value) -> Option<Raw> {
     }
     // 网页可将视频作者放入 artist。没有歌曲标识或专辑时不将网页标题送往查词服务。
     let browser = crate::smtc::browser_source(bundle);
-    if browser && text("album").is_empty() {
+    if browser && text("album").is_empty() && !browser_audio {
         return None;
     }
     let mut title = text("title");
@@ -153,8 +157,8 @@ fn parse(value: &serde_json::Value) -> Option<Raw> {
     })
 }
 
-pub(super) fn active() -> Option<Raw> {
-    parse(&serde_json::from_slice(&invoke(&["get", "--now", "--no-artwork"])?).ok()?)
+pub(super) fn active_with_browser(browser_audio: bool) -> Option<Raw> {
+    parse_with_browser(&serde_json::from_slice(&invoke(&["get", "--now", "--no-artwork"])?).ok()?, browser_audio)
 }
 
 fn by_id(id: &str) -> Option<Raw> {
@@ -225,7 +229,7 @@ pub(super) fn artwork(track: &Raw) -> Option<Vec<u8>> {
 pub(super) fn command(source: &str, action: &str, value: &str) -> bool {
     // 只向当前目标发送指令，防止切到其他播放器后操作到无关媒体。
     !source.is_empty()
-        && active().is_some_and(|track| track.source == source)
+        && active_with_browser(true).is_some_and(|track| track.source == source)
         && invoke(&[action, value]).is_some()
 }
 

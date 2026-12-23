@@ -97,7 +97,7 @@ impl App {
         if minimal { (BAR_H_MIN, BAR_W_MIN) } else { (SIDE_BAR_W, self.side_bar_len().min(self.resident_limit())) }
     }
 
-    fn side_gap(&self) -> f32 {
+    pub(crate) fn side_gap(&self) -> f32 {
         if self.settings.island_shape == IslandShape::Pill { PILL_GAP } else { 0.0 }
     }
 
@@ -166,7 +166,7 @@ impl App {
             let mid = y + h / 2.0;
             match item {
                 SideItem::Clock => {
-                    let text=self.settings.clock_text(&env.clock);
+                    let text=self.settings.clock_text(crate::app::shown_time(env).0);
                     let (hour, minute) = side_clock(&text);
                     let top=mid-if self.settings.clock_seconds {8.0}else{1.0};
                     c.text(cx, top, &hour, 13.5, W::Bold, theme::WHITE, H::Center);

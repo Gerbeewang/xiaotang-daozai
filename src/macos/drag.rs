@@ -1,7 +1,7 @@
 //! 从置物架向其他应用复制文件或文字。
 //! egui 决定拖哪一行，AppKit 提供同一次手势的真实事件。两者可能相隔一帧。
 
-use std::{cell::RefCell, path::Path, ptr::NonNull, rc::Rc};
+use std::{cell::RefCell, path::{Path, PathBuf}, ptr::NonNull, rc::Rc};
 
 use block2::RcBlock;
 use eframe::egui::{Event, PointerButton};
@@ -73,30 +73,44 @@ fn source_class() -> Option<&'static AnyClass> {
 }
 
 enum Payload {
-    File(Retained<NSString>),
+    Files(Vec<Retained<NSString>>),
     Text(Retained<NSString>),
 }
 
 impl Payload {
-    fn item(&self, mtm: MainThreadMarker, point: NSPoint) -> Retained<NSDraggingItem> {
+    fn items(&self, mtm: MainThreadMarker, point: NSPoint) -> Vec<Retained<NSDraggingItem>> {
         // SAFETY: 两种对象均实现 NSPasteboardWriting，拖影是 NSImage。所有调用在主线程进行。
         unsafe {
-            let (writer, icon): (Retained<ProtocolObject<dyn NSPasteboardWriting>>, _) = match self {
-                Self::File(path) => (
-                    ProtocolObject::from_retained(NSURL::fileURLWithPath(path)),
-                    NSWorkspace::sharedWorkspace().iconForFile(path),
-                ),
-                Self::Text(text) => (
-                    ProtocolObject::from_retained(text.clone()),
-                    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            match self {
+                Self::Files(paths) => paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        let writer: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
+                            ProtocolObject::from_retained(NSURL::fileURLWithPath(path));
+                        let icon = NSWorkspace::sharedWorkspace().iconForFile(path);
+                        let item = NSDraggingItem::initWithPasteboardWriter(mtm.alloc(), &writer);
+                        let shift = (i.min(4) as f64) * 3.0;
+                        let frame = NSRect::new(
+                            NSPoint::new(point.x - 18.0 + shift, point.y - 18.0 - shift),
+                            NSSize::new(36.0, 36.0),
+                        );
+                        item.setDraggingFrame_contents(frame, Some(&icon));
+                        item
+                    })
+                    .collect(),
+                Self::Text(text) => {
+                    let writer: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
+                        ProtocolObject::from_retained(text.clone());
+                    let icon = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                         &NSString::from_str("doc.text.fill"), None,
-                    ).unwrap_or_else(|| NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str("Text.txt"))),
-                ),
-            };
-            let item = NSDraggingItem::initWithPasteboardWriter(mtm.alloc(), &writer);
-            let frame = NSRect::new(NSPoint::new(point.x - 18.0, point.y - 18.0), NSSize::new(36.0, 36.0));
-            item.setDraggingFrame_contents(frame, Some(&icon));
-            item
+                    ).unwrap_or_else(|| NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str("Text.txt")));
+                    let item = NSDraggingItem::initWithPasteboardWriter(mtm.alloc(), &writer);
+                    let frame = NSRect::new(NSPoint::new(point.x - 18.0, point.y - 18.0), NSSize::new(36.0, 36.0));
+                    item.setDraggingFrame_contents(frame, Some(&icon));
+                    vec![item]
+                }
+            }
         }
     }
 }
@@ -176,8 +190,9 @@ impl State {
         // SAFETY: 监听器保留了岛体窗口的真实拖动事件。视图可能翻转，坐标由 AppKit 转换。
         unsafe {
             let point = self.view.convertPoint_fromView(event.locationInWindow(), None);
-            let item = payload.item(self.mtm, point);
-            let items = NSArray::from_id_slice(&[item]);
+            let list = payload.items(self.mtm, point);
+            if list.is_empty() { return; }
+            let items = NSArray::from_id_slice(&list);
             // 运行时注册的类实现 NSDraggingSource，Monitor 在会话期间持有该实例。
             let source = &*Retained::as_ptr(&self.source).cast::<ProtocolObject<dyn NSDraggingSource>>();
             log("启动原生拖拽会话");
@@ -231,12 +246,23 @@ impl Monitor {
     }
 
     pub fn drag_file(&self, path: &Path) -> Result<(), String> {
+        self.drag_files(&[path.to_path_buf()])
+    }
+
+    pub fn drag_files(&self, paths: &[PathBuf]) -> Result<(), String> {
         log("收到文件拖出请求");
-        if !path.exists() {
-            return Err(crate::tr!("文件已不存在", "The file no longer exists").into());
+        if paths.is_empty() {
+            return Err(crate::tr!("未选择要拖出的文件", "No files selected to drag").into());
         }
-        let path = path.to_str().ok_or_else(|| crate::tr!("文件路径无效", "Invalid file path").to_string())?;
-        self.enqueue(Payload::File(NSString::from_str(path)))
+        let mut items = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !path.exists() {
+                return Err(crate::tr!("文件已不存在", "The file no longer exists").into());
+            }
+            let text = path.to_str().ok_or_else(|| crate::tr!("文件路径无效", "Invalid file path").to_string())?;
+            items.push(NSString::from_str(text));
+        }
+        self.enqueue(Payload::Files(items))
     }
 
     pub fn drag_text(&self, text: &str) -> Result<(), String> {

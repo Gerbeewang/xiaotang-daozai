@@ -58,18 +58,31 @@ fn mac_alert_settings_persist_delivery_without_windows_wake_controls() {
     for label in ["托盘一键唤起", "系统托盘", "快捷键优先", "连接系统通知", "连接 QQ 通知"] {
         assert!(!has(&h, label), "Mac 不应显示 {label}");
     }
-    for (label, notify, sound, hint) in [
-        ("加系统通知", true, false, "同时发送 macOS 通知。"),
-        ("通知和声音", true, true, "同时发送 macOS 通知，喝水和久坐提醒会播放提示音。"),
-        ("仅岛上", false, false, "只在岛上显示提醒。"),
-    ] {
-        let target = page_management_text_rects(&h, label).next().expect(label);
-        click_page_management(&mut h, target.center());
-        draw_page_management(&mut h, vec![]);
-        assert!(has(&h, hint), "切换到 {label} 应同步更新说明");
-        let saved = Settings::load();
-        assert_eq!((saved.system_notify, saved.sound), (notify, sound), "{label}");
-    }
+    // 新版提醒方式：仅岛上 / 加系统通知两档，提示音为独立开关。
+    let target = page_management_text_rects(&h, "加系统通知").next().expect("加系统通知");
+    click_page_management(&mut h, target.center());
+    draw_page_management(&mut h, vec![]);
+    assert!(has(&h, "发送 macOS 系统通知时播放声音"), "加系统通知时应说明提示音随通知播放");
+    let saved = Settings::load();
+    assert_eq!((saved.system_notify, saved.sound), (true, false), "加系统通知");
+
+    let sound_label = page_management_text_rects(&h, "播放提示音").next().expect("播放提示音");
+    let sound_switch = h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Rect(r) if r.rect.size() == egui::vec2(34.0, 20.0)
+            && (r.rect.center().y - sound_label.center().y).abs() < 12.0 => Some(r.rect.center()),
+        _ => None,
+    }).expect("播放提示音开关");
+    click_page_management(&mut h, sound_switch);
+    draw_page_management(&mut h, vec![]);
+    let saved = Settings::load();
+    assert_eq!((saved.system_notify, saved.sound), (true, true), "加系统通知 + 提示音");
+
+    let target = page_management_text_rects(&h, "仅岛上").next().expect("仅岛上");
+    click_page_management(&mut h, target.center());
+    draw_page_management(&mut h, vec![]);
+    assert!(has(&h, "健康、专注、待办、会议和邮件提醒只响一声，不发系统通知"), "仅岛上且关提示音时应说明只响一声");
+    let saved = Settings::load();
+    assert_eq!((saved.system_notify, saved.sound), (false, true), "关闭系统通知后保留提示音开关");
 }
 
 #[test]
