@@ -101,6 +101,9 @@ fn font_dirs() -> Vec<PathBuf> {
         }
     }
     v.push(PathBuf::from("assets/fonts"));
+    if let Some(home) = std::env::var_os("HOME") {
+        v.push(PathBuf::from(home).join("Library/Fonts"));
+    }
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     v.push(PathBuf::from(windir).join("Fonts"));
     for d in [
@@ -108,6 +111,11 @@ fn font_dirs() -> Vec<PathBuf> {
         "/usr/share/fonts/opentype/noto",
         "/usr/share/fonts/noto-cjk",
         "/usr/share/fonts/truetype",
+        // macOS 的系统字体：简体中文用冬青黑体（`Hiragino Sans GB.ttc`），
+        // 它有 W3 / W6 两档字重，字形覆盖大陆简体。
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        "/Library/Fonts",
     ] {
         v.push(PathBuf::from(d));
     }
@@ -116,8 +124,6 @@ fn font_dirs() -> Vec<PathBuf> {
 
 /// 装载三档字重。每档 = 拉丁字体 + 中文回退 + 韩文回退；缺哪个就跳过，最后兜底 egui 内置字体。
 pub fn load_fonts(ctx: &egui::Context) {
-    // 放大时按需生成字形，避免每次切换倍率都预先栅格化整套常用字符。
-    ctx.options_mut(|options| options.preload_font_glyphs = false);
     ctx.set_fonts(shared_fonts().clone());
 }
 
@@ -216,17 +222,56 @@ fn font_bytes(path:&Path)->Option<&'static [u8]>{
 /// 微软喜马拉雅体的字形比同字号的中文小一圈，放大后藏文与中文、英文大致等高。
 const TIBETAN_SCALE: f32 = 1.35;
 
+/// 字体的三项垂直度量（单位 em，即字号为 1 时的值）：上升量、下行量、行间隙。
+#[derive(Clone, Copy)]
+struct Metrics {
+    ascent: f32,
+    descent: f32,
+    line_gap: f32,
+}
+
+impl Metrics {
+    /// egui 的行高：上升量 + 下行量 + 行间隙。
+    fn row_height(self) -> f32 {
+        self.ascent + self.descent + self.line_gap
+    }
+
+    /// egui 摆放字形的公式：`y = 上升量 + 0.5 × (行的行高 − 本字体行高)`。
+    /// `row` 是回退链首字体（决定行高）的度量，`self` 是实际渲染该字形的字体。
+    fn glyph_y(self, row: Metrics) -> f32 {
+        self.ascent + 0.5 * (row.row_height() - self.row_height())
+    }
+}
+
+/// 从字体文件读出指定字面的垂直度量（`hhea` 表与每 em 单位数）。
+fn face_metrics(path: &Path, index: u32) -> Option<Metrics> {
+    let bytes = std::fs::read(path).ok()?;
+    let face = ab_glyph::FontRef::try_from_slice_and_index(&bytes, index).ok()?;
+    use ab_glyph::{Font as _, ScaleFont as _};
+    let scaled = face.as_scaled(1.0);
+    Some(Metrics {
+        ascent: scaled.ascent(),
+        // ab_glyph 的 descent 是负数，取绝对值得到下行量。
+        descent: -scaled.descent(),
+        line_gap: scaled.line_gap(),
+    })
+}
+
 fn build_fonts()->FontDefinitions {
     let dirs = font_dirs();
+    // 拉丁字体：Windows 用 Segoe UI；macOS 用 Helvetica Neue（`HelveticaNeue.ttc`），
+    // 常规（400）、中等（500）、粗体（700）在同一个合集里，索引依次为 0、10、1。
     let latin = [
-        find(&[("segoeui.ttf", 0), ("selawk.ttf", 0)], &dirs),
-        find(&[("seguisb.ttf", 0), ("selawksb.ttf", 0), ("segoeuib.ttf", 0)], &dirs),
-        find(&[("segoeuib.ttf", 0), ("selawkb.ttf", 0)], &dirs),
+        find(&[("segoeui.ttf", 0), ("selawk.ttf", 0), ("HelveticaNeue.ttc", 0)], &dirs),
+        find(&[("seguisb.ttf", 0), ("selawksb.ttf", 0), ("segoeuib.ttf", 0), ("HelveticaNeue.ttc", 10)], &dirs),
+        find(&[("segoeuib.ttf", 0), ("selawkb.ttf", 0), ("HelveticaNeue.ttc", 1)], &dirs),
     ];
+    // macOS 的冬青黑体：`Hiragino Sans GB.ttc` 里索引 0 是 W3（常规）、索引 2 是 W6（粗体）；
+    // 索引 1 和 3 是给系统界面用的 Interface 版本，不取。
     let cjk = [
-        find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2)], &dirs),
-        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2)], &dirs),
-        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2)], &dirs),
+        find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2), ("Hiragino Sans GB.ttc", 0)], &dirs),
+        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2), ("Hiragino Sans GB.ttc", 0)], &dirs),
+        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2), ("Hiragino Sans GB.ttc", 2)], &dirs),
     ];
 
     let korean = [
@@ -258,15 +303,27 @@ fn build_fonts()->FontDefinitions {
         FontFamily::Name("semibold".into()),
         FontFamily::Name("bold".into()),
     ];
+    // egui 按「每个字形各自字体的上升量 + 行高差的一半」摆放字形，中英文混排时两者不在同一条基线上。
+    // 把回退字体的字形整体下移，让它与排在前面的拉丁字体对齐；偏移量按实际字体文件算出，不写死常数。
+    let align = |fonts: &mut FontDefinitions, key: &str, row: &Option<Face>, face: &Option<Face>| {
+        let (Some(row), Some(face)) = (row.as_ref(), face.as_ref()) else { return };
+        let (Some(row), Some(metrics)) = (face_metrics(&row.path, row.index), face_metrics(&face.path, face.index)) else { return };
+        let offset = row.glyph_y(row) - metrics.glyph_y(row);
+        if let Some(data) = fonts.font_data.get_mut(key) {
+            Arc::make_mut(data).tweak.y_offset_factor = offset;
+        }
+    };
     for (i, fam) in families.iter().enumerate() {
         let mut list = Vec::new();
         if let Some(k) = add(&mut fonts, &latin[i], format!("latin{i}")) {
             list.push(k);
         }
         if let Some(k) = add(&mut fonts, &cjk[i], format!("cjk{i}")) {
+            align(&mut fonts, &k, &latin[i], &cjk[i]);
             list.push(k);
         }
         if let Some(k) = add(&mut fonts, &korean[usize::from(i > 0)], format!("korean{i}")) {
+            align(&mut fonts, &k, &latin[i], &korean[usize::from(i > 0)]);
             list.push(k);
         }
         if let Some(k) = add(&mut fonts, &tibetan, "tibetan".into()) {
@@ -360,5 +417,41 @@ mod tests {
         assert!(fonts.font_data.values().all(|font|matches!(font.font,std::borrow::Cow::Borrowed(_))),"字体不能在每个排版上下文中产生完整副本");
         let cloned=fonts.clone();
         for (name,font) in &fonts.font_data {assert!(std::sync::Arc::ptr_eq(font,&cloned.font_data[name]));}
+    }
+
+    /// 中英文混排时，回退字体的字形要落在与首字体相同的基线上。
+    /// egui 的公式是 `y = 上升量 + 0.5 × (行高 − 本字体行高)`，对齐后两者相等。
+    #[test]
+    fn fallback_glyphs_share_the_baseline_of_the_first_font() {
+        let row = super::Metrics { ascent: 0.952, descent: 0.213, line_gap: 0.028 };
+        let fallback = super::Metrics { ascent: 0.880, descent: 0.120, line_gap: 0.500 };
+        // 未对齐前两者不在同一基线上。
+        assert!((row.glyph_y(row) - fallback.glyph_y(row)).abs() > 0.2);
+        // 偏移量按「首字体基线 − 回退字体基线」计算，加上后正好对齐。
+        let offset = row.glyph_y(row) - fallback.glyph_y(row);
+        assert!((fallback.glyph_y(row) + offset - row.glyph_y(row)).abs() < 1e-6);
+    }
+
+    /// 行高按 egui 的定义：上升量 + 下行量 + 行间隙。
+    #[test]
+    fn row_height_follows_egui_definition() {
+        let metrics = super::Metrics { ascent: 0.952, descent: 0.213, line_gap: 0.028 };
+        assert!((metrics.row_height() - 1.193).abs() < 1e-6);
+    }
+
+    /// macOS 字体回归：中英文在三档字重下都要有字形，不能因沿用 Windows 字体表而全部变成方框。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_fonts_cover_chinese_and_latin_in_all_weights() {
+        let ctx = eframe::egui::Context::default();
+        super::load_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            for weight in [super::W::Regular, super::W::Semibold, super::W::Bold] {
+                let font = super::font(14.0, weight);
+                for ch in "岛仔设置提醒音乐待办时光岛设置 0123456789 ABC abc".chars().filter(|c| !c.is_whitespace()) {
+                    assert!(ctx.fonts(|f| f.has_glyph(&font, ch)), "缺少字形：{ch}，字体：{font:?}");
+                }
+            }
+        });
     }
 }

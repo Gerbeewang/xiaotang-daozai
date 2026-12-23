@@ -3627,15 +3627,19 @@ impl App {
                             let label=if self.settings.display_id.is_empty(){crate::tr!("跟随主屏", "Primary Display")}
                                 else if follow_cursor {crate::tr!("跟随鼠标", "Follow Mouse")}
                                 else{selected.map_or(crate::tr!("所选屏幕未连接", "Display disconnected"),|d|d.label.as_str())};
-                            settings_search_focus::row(ui, Target::Display, |ui| settings_control_row(ui,crate::tr!("显示屏", "Display"),56.0,|ui|{
-                                egui::ComboBox::from_id_salt("island-display").selected_text(label).width(ui.available_width().min(300.0)).truncate().show_ui(ui,|ui|{
-                                    ui.selectable_value(&mut self.settings.display_id,String::new(),crate::tr!("跟随主屏", "Primary Display"));
-                                    if self.displays.len()>1 || follow_cursor {
-                                        ui.selectable_value(&mut self.settings.display_id,crate::follow_display::FOLLOW_CURSOR.to_owned(),crate::tr!("跟随鼠标", "Follow Mouse"));
-                                    }
-                                    for display in &self.displays {ui.selectable_value(&mut self.settings.display_id,display.id.clone(),&display.label);}
-                                }).response
-                            }));
+                            settings_search_focus::row(ui, Target::Display, |ui| {
+                                // 标题和下拉框选中项使用相同的行高与垂直对齐方式。
+                                ui.horizontal(|ui|{
+                                    ui.add_sized([SETTINGS_LABEL_W,30.0],egui::Label::new(crate::tr!("显示屏", "Display")).halign(egui::Align::LEFT));
+                                    egui::ComboBox::from_id_salt("island-display").selected_text(label).width(ui.available_width().min(300.0)).truncate().show_ui(ui,|ui|{
+                                        ui.selectable_value(&mut self.settings.display_id,String::new(),crate::tr!("跟随主屏", "Primary Display"));
+                                        if self.displays.len()>1 || follow_cursor {
+                                            ui.selectable_value(&mut self.settings.display_id,crate::follow_display::FOLLOW_CURSOR.to_owned(),crate::tr!("跟随鼠标", "Follow Mouse"));
+                                        }
+                                        for display in &self.displays {ui.selectable_value(&mut self.settings.display_id,display.id.clone(),&display.label);}
+                                    });
+                                });
+                            });
                             // 只在所选屏幕断开时说明，平时不占位置。
                             if !self.settings.display_id.is_empty()&&!follow_cursor&&selected.is_none(){settings_hint(ui,crate::tr!("暂时显示在主屏，重新连接所选屏幕后自动恢复。", "Using the primary display until the selected display reconnects."));}
                             ui.separator();
