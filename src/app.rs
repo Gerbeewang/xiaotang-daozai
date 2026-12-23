@@ -5272,7 +5272,7 @@ impl App {
                         + self.time_island.release_background();
                     self.mail_lines_cache = Vec::new();
                     c.ui.ctx().memory_mut(|m| m.caches = Default::default());
-                    if self.performance.release_unused_memory(c.ui.ctx(), before, cleared).is_err() {
+                    if self.performance.release_memory(c.ui.ctx(), before, cleared).is_err() {
                         self.say(crate::tr!("内存回收未启动，请重试", "Could not start memory cleanup"));
                     }
                 }

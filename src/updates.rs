@@ -420,7 +420,7 @@ mod tests {
     #[test]
     #[ignore = "发布后通过公开 GitHub API 验证本仓库最新版与 Mac 安装包"]
     fn live_update_check() {
-        let release = check("1.3.0").unwrap().expect("missing stable upgrade for v1.3.0");
+        let release = check("1.3.1").unwrap().expect("missing stable upgrade for v1.3.1");
         assert!(release.dmg.is_some(), "missing DMG for {}", release.tag);
         assert!(version(&release.tag) >= version(CURRENT));
         #[cfg(target_os = "macos")]

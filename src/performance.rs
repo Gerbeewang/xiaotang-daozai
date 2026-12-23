@@ -285,9 +285,18 @@ impl Reading {
     }
 }
 
+/// 一次「释放内存」的结果：岛仔分配器归还的字节数、整机可用内存的变化、以及各应用释放的量。
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MemoryReleaseReport {
+    pub(crate) allocator_bytes: usize,
+    pub(crate) system_freed: u64,
+    pub(crate) apps: Vec<(String, u64)>,
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) struct MemoryRelease {
-    pub(crate) result: std::sync::mpsc::Receiver<usize>,
+    pub(crate) result: std::sync::mpsc::Receiver<MemoryReleaseReport>,
     pub(crate) before: Option<usize>,
     pub(crate) cleared: usize,
 }
@@ -377,14 +386,14 @@ impl Drop for MacWorker {
 
 impl Monitor {
     #[cfg(target_os = "macos")]
-    pub(crate) fn release_unused_memory(&mut self, ctx: &egui::Context, before: Option<usize>, cleared: usize) -> std::io::Result<()> {
+    pub(crate) fn release_memory(&mut self, ctx: &egui::Context, before: Option<usize>, cleared: usize) -> std::io::Result<()> {
         if self.release.is_some() { return Ok(()); }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::Builder::new().name("daozai-memory".into()).spawn(move || {
             // 等待当前帧提交，避免在旧纹理仍被绘制时统计。主线程照常响应。
             std::thread::sleep(Duration::from_millis(250));
-            let _ = tx.send(macos::release_unused_memory());
+            let _ = tx.send(macos::release_memory());
             ctx.request_repaint();
         })?;
         self.release = Some(MemoryRelease { result: rx, before, cleared });

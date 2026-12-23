@@ -154,19 +154,41 @@ fn bytes(n: u64) -> String {
     }
 }
 #[cfg(target_os = "macos")]
-fn release_message(reported: usize, before: Option<usize>, after: Option<usize>, cleared: usize) -> String {
-    // 分配器可能不报告字节数。此时仅展示岛仔本身的占用变化，不把它相加或当作整机释放量。
+fn release_message(report: &crate::performance::MemoryReleaseReport, before: Option<usize>, after: Option<usize>, cleared: usize) -> String {
+    // 先报本次真正释放了内存的应用；没有应用可报时，再看整机可用内存的变化和岛仔自己的占用。
     let decrease = before.zip(after).map_or(0, |(a, b)| a.saturating_sub(b));
-    if reported > 0 {
-        let amount = if reported < 1024 { format!("{reported} B") } else { bytes(reported as u64) };
+    // 优先采用分配器的实际报告；它没报告时才看岛仔自身占用的下降。
+    let island = if report.allocator_bytes > 0 { report.allocator_bytes } else if decrease >= 64 * 1024 { decrease } else { 0 };
+    let freed = report.system_freed.max(island as u64);
+    if !report.apps.is_empty() {
+        let names: Vec<&str> = report.apps.iter().take(3).map(|(name, _)| name.as_str()).collect();
+        let more = report.apps.len().saturating_sub(names.len());
+        let list = if more > 0 {
+            crate::tr!("{} 等", "{} and more"; names.join(crate::tr!("、", ", ")))
+        } else {
+            names.join(crate::tr!("、", ", "))
+        };
+        if freed >= 64 * 1024 * 1024 {
+            if report.apps.len() == 1 {
+                return crate::tr!("本次释放 {} 内存：{}", "Released {} from {}"; bytes(freed), list);
+            }
+            return crate::tr!("本次释放 {} 内存，{} 个应用归还了闲置内存（{}）", "Released {} of memory; {} apps returned idle memory ({})"; bytes(freed), report.apps.len(), list);
+        }
+        if report.apps.len() == 1 {
+            return crate::tr!("{} 归还了闲置内存", "{} returned idle memory"; list);
+        }
+        return crate::tr!("{} 个应用归还了闲置内存：{}", "{} apps returned idle memory: {}"; report.apps.len(), list);
+    }
+    if freed >= 64 * 1024 * 1024 {
+        let amount = bytes(freed);
+        crate::tr!("本次释放 {amount} 内存", "Released {amount} of memory";)
+    } else if island > 0 {
+        let amount = if island < 1024 { format!("{island} B") } else { bytes(island as u64) };
         crate::tr!("岛仔已归还 {amount} 内存", "Daozai returned {amount}";)
-    } else if decrease >= 64 * 1024 {
-        let amount = bytes(decrease as u64);
-        crate::tr!("岛仔内存占用减少 {amount}", "Daozai memory use fell by {amount}";)
     } else if cleared > 0 {
         crate::tr!("已清理 {cleared} 项岛仔缓存", "Daozai cache entries cleared · {cleared}";)
     } else {
-        crate::tr!("岛仔暂无可释放的闲置内存", "No unused memory to release in Daozai").to_owned()
+        crate::tr!("本次未发现可释放的闲置内存", "No unused memory found to release").to_owned()
     }
 }
 
@@ -929,8 +951,8 @@ impl App {
         let busy = self.performance.release.is_some();
         let (x, y, w, h) = (302., 10., 49., 19.);
         let response = header.hit(x, y, w, h, "performance-release").on_hover_text(crate::tr!(
-            "清理岛仔的预览与排版缓存，归还闲置内存。其他应用会继续运行。",
-            "Clear Daozai’s preview and layout caches and release unused memory. Other apps keep running."
+            "回收系统缓存和各应用的闲置内存，并清理岛仔缓存。不会结束任何应用。",
+            "Reclaim system cache and idle memory from apps, and clear Daozai’s caches. No apps are closed."
         ));
         let (hover, _) = header.hover_t(&response);
         let label = if busy { crate::tr!("释放中", "Freeing…") } else { crate::tr!("释放内存", "Free RAM") };
@@ -946,9 +968,9 @@ impl App {
         let message = match job.result.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => crate::tr!("内存回收中断，请重试", "Memory cleanup interrupted").to_owned(),
-            Ok(reported) => {
+            Ok(report) => {
                 let after = crate::resources::snapshot().map(|s| s.private_bytes);
-                release_message(reported, job.before, after, job.cleared)
+                release_message(&report, job.before, after, job.cleared)
             }
         };
         self.performance.release = None;
@@ -1799,12 +1821,40 @@ mod tests {
     /// 可用 = 缓存 + 空闲，悬停、图例和左栏三处用的是同一组数，任何读数下都对得上。
     #[cfg(target_os = "macos")]
     #[test]
-    fn release_message_distinguishes_allocator_bytes_from_app_usage() {
-        let mb = 1024 * 1024;
-        assert!(release_message(mb, Some(3 * mb), Some(mb), 3).contains("1 MB"));
-        assert!(release_message(0, Some(3 * mb), Some(mb), 3).contains("2 MB"));
-        assert!(!release_message(0, Some(mb), Some(3 * mb), 0).contains("MB"));
-        assert!(release_message(0, None, None, 3).contains('3'));
+    fn release_message_reports_apps_system_and_island_results() {
+        use crate::performance::MemoryReleaseReport;
+        let mb: u64 = 1024 * 1024;
+        let apps = MemoryReleaseReport {
+            allocator_bytes: 0,
+            system_freed: 500 * mb,
+            apps: vec![("微信".into(), 300 * mb), ("Chrome".into(), 200 * mb)],
+        };
+        let message = release_message(&apps, None, None, 0);
+        assert!(message.contains("500 MB") && message.contains("2 个应用") && message.contains("微信") && message.contains("Chrome"), "{message}");
+        let one = MemoryReleaseReport { system_freed: 300 * mb, apps: vec![("微信".into(), 300 * mb)], ..Default::default() };
+        let message = release_message(&one, None, None, 0);
+        assert!(message.contains("300 MB") && message.contains("微信"), "{message}");
+        let many = MemoryReleaseReport {
+            system_freed: 400 * mb,
+            apps: vec![("A".into(), mb), ("B".into(), mb), ("C".into(), mb), ("D".into(), mb)],
+            ..Default::default()
+        };
+        let message = release_message(&many, None, None, 0);
+        assert!(message.contains("4 个应用") && message.contains(" 等"), "{message}");
+        assert!(!message.contains("D"), "最多列出三个应用名：{message}");
+        let apps_only = MemoryReleaseReport { apps: vec![("微信".into(), 8 * mb)], ..Default::default() };
+        assert!(release_message(&apps_only, None, None, 0).contains("微信"));
+        let system = MemoryReleaseReport { system_freed: 500 * mb, ..Default::default() };
+        assert!(release_message(&system, None, None, 0).contains("本次释放 500 MB"));
+        let allocator = MemoryReleaseReport { allocator_bytes: mb as usize, ..Default::default() };
+        let three = (3 * mb) as usize;
+        let one = mb as usize;
+        assert!(release_message(&allocator, Some(three), Some(one), 3).contains("1 MB"));
+        let fallback = MemoryReleaseReport::default();
+        assert!(release_message(&fallback, Some(three), Some(one), 3).contains("2 MB"));
+        assert!(!release_message(&fallback, Some(one), Some(three), 0).contains("MB"));
+        assert!(release_message(&fallback, None, None, 3).contains('3'));
+        assert!(release_message(&fallback, None, None, 0).contains("未发现"));
     }
 
     #[test]

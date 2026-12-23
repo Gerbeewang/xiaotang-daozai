@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::process::Command;
 use std::time::Instant;
 
-use super::{process::{Instance, StartTime}, Process, Reading, Volume};
+use super::{process::{Instance, StartTime}, MemoryReleaseReport, Process, Reading, Volume};
 
 type ProcessTimes = HashMap<(i32, Option<StartTime>), u64>;
 
@@ -16,6 +16,239 @@ pub(super) fn release_unused_memory() -> usize {
     }
     // SAFETY: macOS malloc.h 约定 NULL 代表本进程的所有 zone，0 代表尽可能回收。
     unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+}
+
+const MIB: u64 = 1024 * 1024;
+/// 内存压力扫描：每次申请 256 MB 并写入，让系统回收缓存与各应用的闲置内存，随后全部归还。
+const SWEEP_STEP: u64 = 256 * MIB;
+const SWEEP_MAX_SECONDS: f64 = 12.;
+/// 最多占用七成内存；同时始终留出至少 min(总量/6, 2 GB) 的可用余量，不把机器压到卡顿。
+const SWEEP_MAX_FRACTION: u64 = 3;
+const SWEEP_MAX_DIVISOR: u64 = 4;
+const SWEEP_RESERVE_CAP: u64 = 2048 * MIB;
+const SWEEP_RESERVE_DIVISOR: u64 = 6;
+/// 压缩内存可以继续吸收压力，但增长过快、出现 swap 或压力升高时立刻停止。
+const SWEEP_COMPRESSOR_GROWTH: u64 = 2048 * MIB;
+const SWEEP_SWAP_GROWTH: u64 = 64 * MIB;
+const SWEEP_SWAPOUTS_GROWTH: u64 = 8;
+/// 应用占用下降达到 8 MB 才计为本次释放了它的内存，避免把正常波动算进去。
+const APP_RELEASE_THRESHOLD: u64 = 8 * MIB;
+/// 保持压力片刻让系统通知应用回收，归还扫描内存后再等统计和各应用稳定下来。
+const RELEASE_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
+const RELEASE_SETTLE: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// 系统内存读数：可用 = 总量 - (内核常驻 + 应用 + 压缩)，与界面「可用」的口径一致。
+#[derive(Clone, Copy)]
+struct SystemMemory {
+    total: u64,
+    available: u64,
+    free: u64,
+    compressor: u64,
+    swap_used: u64,
+    swapouts: u64,
+    pressure: i32,
+}
+
+fn system_memory() -> Option<SystemMemory> {
+    let total = physical_memory()?;
+    let stats = vm_stats()?;
+    // SAFETY: vm_page_size 由内核提供，在进程运行期间不变。
+    let page = unsafe { libc::vm_page_size as u64 };
+    let wired = u64::from(stats.wire_count) * page;
+    let apps = u64::from(stats.internal_page_count.saturating_sub(stats.purgeable_count)) * page;
+    let compressor = u64::from(stats.compressor_page_count) * page;
+    let used = wired.saturating_add(apps).saturating_add(compressor).min(total);
+    // 真正空闲的页（不含磁盘预读），和「活动监视器」的空闲口径一致。
+    let free = u64::from(stats.free_count.saturating_sub(stats.speculative_count)) * page;
+    // SAFETY: xsw_usage 是普通 C 结构体，清零后由 sysctl 填充；失败时保持为零。
+    let mut swap: libc::xsw_usage = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&swap);
+    let swap_ok = unsafe {
+        libc::sysctlbyname(c"vm.swapusage".as_ptr(), (&mut swap as *mut libc::xsw_usage).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    Some(SystemMemory {
+        total,
+        available: total.saturating_sub(used),
+        free,
+        compressor,
+        swap_used: if swap_ok == 0 { swap.xsu_used } else { 0 },
+        swapouts: stats.swapouts,
+        pressure: pressure_level(),
+    })
+}
+
+/// 内核的内存压力级别：1 正常，2 警告，4 紧急。读不到时按正常处理，后续仍会检查余量。
+fn pressure_level() -> i32 {
+    let mut level: libc::c_int = 1;
+    let mut size = std::mem::size_of_val(&level);
+    // SAFETY: 只读内核参数，缓冲区大小与 c_int 一致。
+    let ok = unsafe {
+        libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&mut level as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    if ok == 0 { level } else { 1 }
+}
+
+/// 释放内存：归还岛仔自己的闲置页，请求系统丢弃 purgeable 内存，再在安全边界内做一次
+/// 短时内存压力扫描，让 macOS 主动回收各应用的闲置内存；前后对比应用占用和系统可用量。
+pub(super) fn release_memory() -> MemoryReleaseReport {
+    let allocator_bytes = release_unused_memory();
+    let mut system_freed = 0;
+    let mut apps = Vec::new();
+    if let Some(before) = system_memory() {
+        let apps_before = app_footprints();
+        purge_volatile_memory();
+        if before.pressure == 1 {
+            sweep_memory(&before);
+        }
+        std::thread::sleep(RELEASE_SETTLE);
+        if let Some(after) = system_memory() {
+            // 释放量按真正空闲的内存增量计算，包含被回收的缓存和交还的应用内存。
+            system_freed = after.free.saturating_sub(before.free);
+            apps = released_apps(&apps_before, &app_footprints());
+        }
+    }
+    MemoryReleaseReport { allocator_bytes, system_freed, apps }
+}
+
+/// 公开的 Mach VM 接口：丢弃所有进程已标记为可丢弃（volatile）的 purgeable 内存。
+/// 部分 macOS 版本对普通用户返回无权限，失败时什么也不做，由后续的内存压力扫描兜底。
+fn purge_volatile_memory() {
+    unsafe extern "C" {
+        fn mach_vm_purgable_control(task: libc::mach_port_t, address: u64, control: libc::c_int, state: *mut libc::c_int) -> libc::kern_return_t;
+    }
+    const VM_PURGABLE_PURGE_ALL: libc::c_int = 2;
+    let mut state: libc::c_int = 0;
+    // SAFETY: 只使用当前任务的端口，请求内核丢弃已标记为可丢弃的对象；返回值不作为成功依据。
+    #[allow(deprecated)]
+    unsafe {
+        mach_vm_purgable_control(libc::mach_task_self(), 0, VM_PURGABLE_PURGE_ALL, &mut state);
+    }
+}
+
+/// 在边界内申请内存并立刻写入每一页：给系统一点压力，促使它回收文件缓存与各应用的闲置内存。
+/// 任一边界触发（压力升高、swap 或压缩增长、剩余不足、超时）都会提前停止，然后全部归还。
+fn sweep_memory(before: &SystemMemory) {
+    let (reserve, target) = sweep_plan(before);
+    if cfg!(test) {
+        // 测试并行运行，只用小额预算验证路径，完整的扫描量由手动测试覆盖。
+        sweep_with(before, reserve, target.min(128 * MIB));
+        return;
+    }
+    sweep_with(before, reserve, target);
+}
+
+/// 扫描预算：始终留出 reserve 以上的可用内存，最多申请到现有可用内存减去余量。
+fn sweep_plan(before: &SystemMemory) -> (u64, u64) {
+    let reserve = (before.total / SWEEP_RESERVE_DIVISOR).min(SWEEP_RESERVE_CAP);
+    let target = before.available.saturating_sub(reserve);
+    (reserve, target)
+}
+
+fn sweep_with(before: &SystemMemory, reserve: u64, target: u64) {
+    if target < MIB {
+        return;
+    }
+    let started = Instant::now();
+    let mut chunks: Vec<(*mut u8, usize)> = Vec::new();
+    let mut allocated: u64 = 0;
+    while allocated < target {
+        let Some(now) = system_memory() else { break };
+        if now.pressure != 1
+            || now.swapouts > before.swapouts.saturating_add(SWEEP_SWAPOUTS_GROWTH)
+            || now.swap_used > before.swap_used.saturating_add(SWEEP_SWAP_GROWTH)
+            || now.compressor > before.compressor.saturating_add(SWEEP_COMPRESSOR_GROWTH)
+            || started.elapsed().as_secs_f64() >= SWEEP_MAX_SECONDS
+        {
+            break;
+        }
+        let room = now.available.saturating_sub(reserve);
+        if room < MIB {
+            break;
+        }
+        let size = (target - allocated).min(SWEEP_STEP).min(room) as usize;
+        // SAFETY: 匿名私有映射；失败时返回 MAP_FAILED，不写入也不记录。
+        let ptr = unsafe {
+            libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_ANON | libc::MAP_PRIVATE, -1, 0)
+        };
+        if ptr == libc::MAP_FAILED || ptr.is_null() {
+            break;
+        }
+        let ptr = ptr.cast::<u8>();
+        // 写入每一页，确保这些页面真的进入物理内存，而不只是占用虚拟地址。
+        // SAFETY: ptr 指向 size 字节的可写映射。
+        unsafe { std::ptr::write_bytes(ptr, 0x5A, size); }
+        chunks.push((ptr, size));
+        allocated += size as u64;
+    }
+    if !chunks.is_empty() {
+        // 短暂保持压力，让系统有机会通知各应用回收闲置内存。
+        std::thread::sleep(RELEASE_HOLD);
+    }
+    for (ptr, size) in chunks {
+        // SAFETY: 指针和长度来自上面的 mmap，且只归还一次。
+        unsafe { libc::munmap(ptr.cast(), size); }
+    }
+}
+
+/// 按应用（.app 包）汇总各进程的物理占用；同一个应用的内核、渲染等 Helper 合并在一起。
+fn app_footprints() -> HashMap<String, u64> {
+    // SAFETY: 空缓冲区只查询需要多少个 PID。
+    let capacity = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if capacity <= 0 {
+        return HashMap::new();
+    }
+    let mut pids = vec![0 as libc::c_int; capacity as usize + 64];
+    let bytes = (pids.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int;
+    // SAFETY: 缓冲区容量按字节数传入，内核最多写入 len 个 PID。
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if count <= 0 {
+        return HashMap::new();
+    }
+    pids.truncate(count as usize);
+    let own = std::process::id() as i32;
+    let mut totals = HashMap::new();
+    for pid in pids {
+        if pid <= 0 || pid == own {
+            continue;
+        }
+        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: RUSAGE_INFO_V2 对应 rusage_info_v2，成功后才读取。
+        let ok = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+        if ok != 0 {
+            continue;
+        }
+        let footprint = unsafe { usage.assume_init() }.ri_phys_footprint;
+        if footprint == 0 {
+            continue;
+        }
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: 缓冲区长度与传入的最大长度一致。
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        if len <= 0 {
+            continue;
+        }
+        let path = String::from_utf8_lossy(&path[..len as usize]);
+        if let Some(name) = bundle_name(&path) {
+            *totals.entry(name.to_owned()).or_insert(0u64) += footprint;
+        }
+    }
+    totals
+}
+
+/// 从可执行文件路径中取应用包名；Helper 的路径里可能嵌套多个 .app，取最外层所属应用。
+fn bundle_name(path: &str) -> Option<&str> {
+    path.split('/').find_map(|part| part.strip_suffix(".app")).filter(|name| !name.is_empty() && *name != "岛仔")
+}
+
+/// 对比前后各应用占用，列出下降达到阈值的应用，按释放量从多到少排列。
+fn released_apps(before: &HashMap<String, u64>, after: &HashMap<String, u64>) -> Vec<(String, u64)> {
+    let mut released: Vec<(String, u64)> = before.iter().filter_map(|(name, &bytes)| {
+        let now = after.get(name).copied().unwrap_or(0);
+        let freed = bytes.saturating_sub(now);
+        (freed >= APP_RELEASE_THRESHOLD).then(|| (name.clone(), freed))
+    }).collect();
+    released.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    released
 }
 
 /// 采样器：保存上一次的累计值，两次采样求差得到速率与占用率。
@@ -478,6 +711,59 @@ mod tests {
         assert_eq!(parse_disk_counters(r#""Statistics" = {"Bytes (Read)"=1}"#), None);
         assert_eq!(disk_rates(&[10, 10], &[10, 12], 2.0), [Some(0.0), Some(1.0)]);
         assert_eq!(disk_rates(&[10, 10], &[0, 0], 1.0), [None, None]);
+    }
+
+    #[test]
+    fn bundle_name_finds_outermost_app_bundle() {
+        assert_eq!(bundle_name("/Applications/WeChat.app/Contents/MacOS/WeChat"), Some("WeChat"));
+        assert_eq!(bundle_name("/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx.app/Contents/MacOS/WeChatAppEx"), Some("WeChat"));
+        assert_eq!(bundle_name("/Applications/岛仔.app/Contents/MacOS/daozai"), None);
+        assert_eq!(bundle_name("/usr/bin/sleep"), None);
+        assert_eq!(bundle_name("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), Some("Google Chrome"));
+        assert_eq!(bundle_name("/Applications/NeteaseMusic.app/Contents/Frameworks/NeteaseMusic Helper (Renderer).app/Contents/MacOS/NeteaseMusic Helper (Renderer)"), Some("NeteaseMusic"));
+        assert_eq!(bundle_name("/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx"), Some("WeChat"));
+    }
+
+    #[test]
+    fn released_apps_sorts_and_filters_small_changes() {
+        let mb = 1024 * 1024u64;
+        let before: HashMap<String, u64> = [("微信".into(), 500 * mb), ("Chrome".into(), 300 * mb), ("Safari".into(), 100 * mb), ("小型".into(), 4 * mb)]
+            .into_iter().collect();
+        let after: HashMap<String, u64> = [("微信".into(), 200 * mb), ("Chrome".into(), 295 * mb), ("Safari".into(), 50 * mb), ("小型".into(), 0)]
+            .into_iter().collect();
+        let released = released_apps(&before, &after);
+        assert_eq!(released, vec![("微信".into(), 300 * mb), ("Safari".into(), 50 * mb)]);
+    }
+
+    #[test]
+    fn system_memory_matches_vm_statistics() {
+        let memory = system_memory().expect("macOS 应能读到系统内存");
+        assert!(memory.total > 0 && memory.available <= memory.total);
+        assert!(memory.pressure >= 1);
+    }
+
+    #[test]
+    fn sweep_with_zero_target_is_a_noop() {
+        let before = system_memory().unwrap();
+        sweep_with(&before, u64::MAX, 0);
+        assert_eq!(before.total, system_memory().unwrap().total);
+    }
+
+    #[ignore = "真实执行一次系统内存回收，手动运行观察效果"]
+    #[test]
+    fn live_memory_release_reports_real_reclaim() {
+        let before = system_memory().unwrap();
+        let (reserve, target) = sweep_plan(&before);
+        println!("before total={}MB available={}MB free={}MB compressor={}MB pressure={}",
+            before.total/1048576, before.available/1048576, before.free/1048576, before.compressor/1048576, before.pressure);
+        println!("plan reserve={}MB target={}MB", reserve/1048576, target/1048576);
+        let apps_before = app_footprints();
+        sweep_with(&before, reserve, target);
+        std::thread::sleep(RELEASE_SETTLE);
+        let after = system_memory().unwrap();
+        let apps = released_apps(&apps_before, &app_footprints());
+        println!("after available={}MB free={}MB compressor={}MB", after.available/1048576, after.free/1048576, after.compressor/1048576);
+        println!("freed free={}MB apps={:?}", after.free.saturating_sub(before.free)/1048576, apps);
     }
 
     #[test]

@@ -2459,7 +2459,7 @@ fn performance_release_memory_works_in_both_views_and_keeps_shelf_data() {
         assert!(h.app.performance.release.is_none());
         h.hover(H::local(160., 125.), 0.25);
         let result = h.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with("岛仔已归还") || t.galley.text().starts_with("岛仔内存占用") || t.galley.text().contains("暂无可释放") || t.galley.text().contains("项岛仔缓存") => Some(t.galley.text()),
+            egui::Shape::Text(t) if t.galley.text().starts_with("已释放") || t.galley.text().starts_with("本次回收") || t.galley.text().starts_with("岛仔已归还") || t.galley.text().contains("未发现") || t.galley.text().contains("项岛仔缓存") => Some(t.galley.text()),
             _ => None,
         }).expect("完成后应显示实际回收量或没有可归还的提示");
         println!("memory release {view:?} {result}");
