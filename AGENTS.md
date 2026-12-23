@@ -1,3 +1,12 @@
+# 通用工作规则
+
+- 任务完成后做冒烟测试：实际运行或打开验证结果，不只看代码。
+- 回复用中文；说明改了什么、怎么验证的、还有什么没做。
+- 不确定的地方先说清假设，不要默默猜。
+- 动手前先读现有代码，沿用项目已有的写法、命名和结构。
+- 改动保持最小范围，不顺手重构无关代码。
+- 执行中遇到项目特有的约定、用户明确提出的要求、或反复踩坑的经验，主动写入当前项目的 `AGENTS.md`「项目特殊规则」一节，不要只留在对话里。
+
 # 分支与环境
 
 | 环境 | 对应 | 内容 |
@@ -53,3 +62,60 @@
 桌面「岛仔－当前测试版」只运行 `test/acceptance` 的编译结果，快捷方式指向测试分支工作树 `D:\daozai-build\worktrees\acceptance` 里的 `target/x86_64-pc-windows-msvc/release/daozai.exe`。任何会话都不用自己的分支或 `main` 直接覆盖测试版。
 
 所有工作树的编译排队、资源门槛、就绪登记和合批交付规则见 `D:\A-TangHao\REA\Windows小工具\AGENTS.md`。从验收工作树直接开工时也先读这份规则。
+
+# Git 与版本号
+
+- 每次完成代码改动后，主动在本地 `git commit`，留存一个历史版本；提交后询问用户是否要推送到 GitHub 仓库（`git push` 前必须得到确认）。分支与合并流程按上文「分支与环境」和「对话工作方式」执行。
+- 版本号格式 `vX.Y.Z`，基于项目当前版本递增（当前 `v1.3.1`）：
+- 修 bug：末位 +1，例如 `v1.3.1` → `v1.3.2`
+- 加功能：中间位 +1，例如 `v1.3.1` → `v1.4.0`
+- 大版本更新：判断需要升大版本号时，先询问用户再改。
+- 版本号写在 `Cargo.toml` 的 `version` 字段，并同步更新 `Cargo.lock` 与 `CHANGELOG.md`。
+
+# 项目专属信息
+
+### 项目简介
+- 是什么：岛仔（Daozai）macOS 桌面伙伴与信息岛，基于小唐（Renly1994）开源项目的 macOS 分支；仓库为 `Gerbeewang/xiaotang-daozai`。
+- 给谁用：Apple 芯片 Mac（arm64）用户，用于在屏幕边缘查看音乐、待办、置物架、剪贴板、日程、系统性能、邮箱和 AI 额度等。
+
+### 技术栈
+- 语言 / 框架：Rust（edition 2021）+ egui / eframe 0.31（glow、wgpu）；macOS 原生壳用 objc2 / AppKit。
+- 包管理器：Cargo（`--locked` 锁定依赖）。
+- 运行环境：macOS 11.0+，Apple 芯片（arm64），无窗口录制与测试另支持 Linux。
+
+### 常用命令
+- 安装依赖：安装 Xcode 命令行工具和 Rust stable（`rustup`）。
+- 本地运行：`DAOZAI_DATA_DIR="$(mktemp -d)" cargo run --locked --bin daozai`
+- 测试：`cargo test --locked --lib --bin daozai --tests -- --test-threads=4`；Node 测试 `node --test tests/*.test.mjs`
+- 构建：`cargo build --locked --release --bin daozai`
+- 打包：`bash scripts/package-macos.sh`（输出 `dist/Daozai-<版本号>-macos-arm64.dmg`）
+- 冒烟测试：`bash scripts/smoke-macos.sh [可执行文件路径]`
+- 代码检查 / 格式化：未配置 rustfmt / clippy；脚本改动用 `bash -n scripts/package-macos.sh` 做语法检查。
+
+### 目录结构
+- `src/`：主程序。`app.rs`、`pages.rs` 应用状态与主界面；`macos_shell.rs`、`macos/` 原生窗口与系统交互；`performance/`、`performance_ui.rs` 系统性能采集与显示；`updates.rs` 版本检查；`ui_tests.rs` 界面回归测试。
+- `spike/`：插件与功能试验；`tests/`：集成测试与 Node 测试；`scripts/`：打包、签名与冒烟脚本；`docs/`：文档；`vendor/`：依赖补丁；`assets/`：图标等资源。
+- 配置文件：`Cargo.toml`、`Cargo.lock`、`.github/workflows/ci.yml`。
+
+### 代码约定
+- 命名：Rust 沿用 snake_case 函数/变量、CamelCase 类型；界面文案使用中文（参照现有 `Cmd`、`pages.rs` 等写法）。
+- 错误处理：函数多用 `Result<T, String>`；启动与运行错误经 `diagnostics` 写入本地诊断日志。
+- 日志：`diagnostics::report`、`diagnostics::startup` 与 `eprintln!`，只写本地诊断目录，不上传账号或应用数据。
+
+### 禁止事项
+- 不要修改：`vendor/` 下的依赖补丁（除非任务明确需要）；不要覆盖 `main` 或测试版产物。
+- 不要提交 / 不要外泄：个人配置、授权码、Cookie、编译产物、真实账号数据；签名目录 `~/Library/Application Support/Daozai Release Signing/` 和更新私钥 `~/.config/daozai-release/update.pk8` 切勿提交。
+
+### 提交规范
+- commit message 用中文说明改动，例如「修复 …」「发布岛仔 macOS v1.3.1」。
+- 小修复直接提交 `main`；新功能和较大改动走 `feat/…`、`fix/…` 并先合进 `test/acceptance`。
+
+### 完成标准（DoD）
+- 需要跑通：`cargo test --locked --lib --bin daozai --tests -- --test-threads=4`；改动脚本时加 `bash -n scripts/package-macos.sh`；改动 Node 部分时跑 `node --test tests/*.test.mjs`。
+- 需要验证：实际启动做冒烟测试 `bash scripts/smoke-macos.sh`；界面改动需查看实际显示效果，并确认没有引入编译警告级问题。
+
+### 项目特殊规则（AI 自行维护）
+
+> 以下规则由 AI 在执行过程中自动追加，用户无需手动填写。遇到项目特有的约定、用户明确要求、反复踩坑的经验时，直接写入本节。
+
+- （暂无）
