@@ -67,6 +67,22 @@ fn reserve(path:&Path,month:&str)->Result<(),Error> {
 }
 pub fn usage()->u32 {let _g=USAGE_LOCK.lock().unwrap_or_else(|e|e.into_inner());std::fs::read(crate::model::config_dir().join("qweather-usage.json")).ok().and_then(|b|serde_json::from_slice::<Usage>(&b).ok()).filter(|u|u.month==month()).map_or(0,|u|u.attempts)}
 
+/// 界面用的用量读数：最多每 5 秒读一次盘。
+/// 设置页每帧都会调用，原始的 usage() 每次都持锁读文件，会和后台写入争同一把锁。
+/// 限流判断仍用 usage()，那里必须读到最新值。
+pub fn usage_cached()->u32 {
+    use std::time::{Duration,Instant};
+    static CACHE:std::sync::Mutex<Option<(Instant,u32)>>=std::sync::Mutex::new(None);
+    let now=Instant::now();
+    let mut guard=CACHE.lock().unwrap_or_else(|e|e.into_inner());
+    if let Some((at,value))=*guard {
+        if now.duration_since(at)<Duration::from_secs(5) {return value;}
+    }
+    let value=usage();
+    *guard=Some((now,value));
+    value
+}
+
 /// 不派生 Debug；密钥不进入错误、URL、普通配置或天气缓存。
 #[derive(Clone)]
 pub(crate) struct Client {

@@ -205,9 +205,11 @@ pub fn draw_spectrum(
             let mut ghost = [(0.0f32, 0.0f32); SAMPLES];
             let half = width / 2.0;
             for (idx, (p_slot, g_slot)) in primary.iter_mut().zip(ghost.iter_mut()).enumerate() {
-                let u = idx as f32 / ((SAMPLES - 1) as f32);
-                let x = cx - half + u * width;
-                let window = (u * std::f32::consts::PI).sin().powf(1.35);
+        let u = idx as f32 / ((SAMPLES - 1) as f32);
+        let x = cx - half + u * width;
+        // f32 的 π 略大于真 π，u = 1 时 sin 得到负数，powf 会返回 NaN，
+        // NaN 坐标会让整条频谱线不绘制。夹到非负再取幂。
+        let window = (u * std::f32::consts::PI).sin().max(0.0).powf(1.35);
                 let (y1, y2) = if playing {
                     let freq = 2.4 + (count as f32 - 5.0) * 0.35;
                     let w1 = (u * std::f32::consts::TAU * freq - t * 6.4).sin();

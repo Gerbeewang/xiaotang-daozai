@@ -417,7 +417,7 @@ impl App {
             // 额度：本机用量条在上，账号免费额度说明在下；本机上限只在配置里的「免费额度详情」说明。
             settings_label(ui,crate::tr!("额度", "Quota"));
             settings_card(ui,|ui|{
-                let used=qweather::usage();
+                let used=qweather::usage_cached();
                 ui.horizontal(|ui|{
                     ui.label(RichText::new(crate::tr!("本机本月已请求", "Requests on this device this month")).size(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{ui.label(RichText::new(crate::tr!("{used} 次", "{used} requests";)).size(13.0).strong());});

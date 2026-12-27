@@ -98,6 +98,7 @@ impl Day {
     pub fn display_label(&self) -> &str {
         match self.label.as_str() {
             "今天" => crate::tr!("今天", "Today"),
+            "明天" => crate::tr!("明天", "Tomorrow"),
             "周一" => crate::tr!("周一", "Mon"),
             "周二" => crate::tr!("周二", "Tue"),
             "周三" => crate::tr!("周三", "Wed"),
