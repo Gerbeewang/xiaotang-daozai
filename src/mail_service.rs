@@ -109,12 +109,14 @@ fn supervisor(cmd_rx: Receiver<Cmd>, ev: Sender<Event>) {
                 }
             }
             Cmd::Test(account, password) => {
-                let ev = ev.clone();
-                let _ = std::thread::Builder::new()
+                let worker = ev.clone();
+                let fallback = ev.clone();
+                let email = account.email.clone();
+                let spawned = std::thread::Builder::new()
                     .name("daozai-mail-test".into())
                     .spawn(move || {
                         let result = net::probe(&account, &password);
-                        let _ = ev.send(Event::Test {
+                        let _ = worker.send(Event::Test {
                             account: account.email,
                             ok: result.is_ok(),
                             note: result.err().unwrap_or_else(|| {
@@ -122,6 +124,19 @@ fn supervisor(cmd_rx: Receiver<Cmd>, ev: Sender<Event>) {
                             }),
                         });
                     });
+                // 线程起不来时仍要发结果事件：界面靠它解除「测试中」，
+                // 不发的话按钮会永久停在禁用状态，只能重启应用。
+                if spawned.is_err() {
+                    let _ = fallback.send(Event::Test {
+                        account: email,
+                        ok: false,
+                        note: crate::tr!(
+                            "无法启动测试线程，请稍后重试",
+                            "Could not start the test thread. Try again later."
+                        )
+                        .into(),
+                    });
+                }
             }
         }
     }
@@ -252,6 +267,104 @@ fn idle_without_push_returns_for_a_fallback_check() {
         }
     }
 }
+
+/// IDLE 握手期间，服务器可能不发续行而直接结束这条命令，或先发未标记的状态行。
+/// 这两种情况都必须变成普通错误，不能让等待推送的路径 panic。
+#[test]
+fn idle_handshake_without_a_continuation_never_panics() {
+    use std::io::{BufRead, Write};
+    // tagged_ok：服务器直接回带标签的 OK（不接受 IDLE）；untagged_first：先发未标记行再回带标签的 OK。
+    for (label, after_idle) in [
+        ("tagged_ok", "a2 OK idle ended\r\n"),
+        ("untagged_first", "* 1 EXISTS\r\na2 OK idle ended\r\n"),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+            write!(socket, "* OK ready\r\n").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let tag = line.split_whitespace().next().unwrap().to_string();
+            write!(socket, "{tag} OK logged in\r\n").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("IDLE"));
+            let tag = line.split_whitespace().next().unwrap().to_string();
+            write!(socket, "{}", after_idle.replace("a2", &tag)).unwrap();
+            // 客户端若仍发 DONE，回复后结束；不再发送任何数据。
+            line.clear();
+            let _ = reader.read_line(&mut line);
+            true
+        });
+        let mut client = imap::Client::new(std::net::TcpStream::connect(address).unwrap());
+        client.read_greeting().unwrap();
+        let mut session = client.login("test", "test").unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_for_change(&mut session)
+        }));
+        let outcome = result.unwrap_or_else(|_| panic!("{label}：IDLE 握手不应 panic"));
+        assert!(outcome.is_err(), "{label}：没有续行时必须返回错误");
+        drop(session);
+        let _ = server.join();
+    }
+}
+
+/// 服务器在续行之前先发未标记行时，握手仍应识别出续行并进入推送等待。
+/// 不能把续行当成普通响应一直读到超时，那样会反复重连且永远收不到推送。
+#[test]
+fn idle_handshake_accepts_a_continuation_after_untagged_lines() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+        write!(socket, "* OK ready\r\n").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let tag = line.split_whitespace().next().unwrap().to_string();
+        write!(socket, "{tag} OK logged in\r\n").unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("IDLE"));
+        let tag = line.split_whitespace().next().unwrap().to_string();
+        // 配额告警与新邮件通知都可能在续行之前到达。
+        write!(socket, "* NO [ALERT] Quota near limit\r\n* 1 EXISTS\r\n+ idling\r\n").unwrap();
+        // 握手成功后推送才到达；客户端应立即返回，而不是等满等待窗口。
+        std::thread::sleep(Duration::from_secs(1));
+        write!(socket, "* 2 EXISTS\r\n").unwrap();
+        line.clear();
+        if reader.read_line(&mut line).is_err() {
+            return false;
+        }
+        assert_eq!(line, "DONE\r\n");
+        write!(socket, "{tag} OK idle ended\r\n").unwrap();
+        true
+    });
+    let mut client = imap::Client::new(std::net::TcpStream::connect(address).unwrap());
+    client.read_greeting().unwrap();
+    let mut session = client.login("test", "test").unwrap();
+    let start = std::time::Instant::now();
+    let result = wait_for_change(&mut session);
+    assert!(
+        server.join().unwrap(),
+        "握手必须识别出续行并进入推送等待，而不是读到超时"
+    );
+    result.unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "续行之后的推送应立即返回，不能等满等待窗口"
+    );
+}
+
 
 fn worker(account: Account, stop: Arc<AtomicBool>, interval: Arc<AtomicU64>, ev: Sender<Event>) {
     if let Err(error) = account.endpoint() {

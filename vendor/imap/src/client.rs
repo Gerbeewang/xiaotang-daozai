@@ -1451,6 +1451,12 @@ impl<T: Read + Write> Connection<T> {
         }
     }
 
+    /// 岛仔补丁：IDLE 握手由调用方逐行读取。遇到无法归入「续行 / 带标签结束行 / 普通数据行」
+    /// 的内容时标记连接失步，让后续命令一律返回 `ConnectionLost`，由调用方重新连接。
+    pub(crate) fn mark_desynced(&mut self) {
+        self.desynced = true;
+    }
+
     pub(crate) fn readline(&mut self, into: &mut Vec<u8>) -> Result<usize> {
         use std::io::BufRead;
         let read = self.stream.read_until(LF, into)?;

@@ -176,8 +176,13 @@ pub fn normalize_server(raw: &str) -> Option<String> {
     let raw = if raw.contains("://") { raw.to_string() } else { format!("https://{raw}") };
     let raw = raw.replacen("webcal://", "https://", 1).replacen("caldav://", "https://", 1).replacen("caldavs://", "https://", 1);
     let url = url::Url::parse(&raw).ok()?;
-    let local = url.host_str().is_some_and(|host| host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()));
-    if url.host_str().is_none_or(str::is_empty) || !url.username().is_empty() || url.password().is_some() { return None; }
+    // host_str() 对 IPv6 返回带方括号的 "[::1]"，直接 parse 会失败，所以用 Host 枚举判断。
+    let local = url.host().is_some_and(|host| match host {
+        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    });
+    if url.host().is_none() || !url.username().is_empty() || url.password().is_some() { return None; }
     if !(url.scheme() == "https" || url.scheme() == "http" && local) { return None; }
     Some(url.to_string())
 }

@@ -2458,10 +2458,14 @@ fn performance_release_memory_works_in_both_views_and_keeps_shelf_data() {
         }
         assert!(h.app.performance.release.is_none());
         h.hover(H::local(160., 125.), 0.25);
-        let result = h.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with("已释放") || t.galley.text().starts_with("本次回收") || t.galley.text().starts_with("岛仔已归还") || t.galley.text().contains("未发现") || t.galley.text().contains("项岛仔缓存") => Some(t.galley.text()),
-            _ => None,
-        }).expect("完成后应显示实际回收量或没有可归还的提示");
+        // 结果通过 toast 提示，toast 只存活 2.4 秒。任务慢时它会在断言前过期，
+        // 所以直接读应用状态，不再从已渲染的图形里找文案。
+        let result = h.app.toast.as_ref().map(|(msg, _)| msg.clone())
+            .expect("完成后应给出回收结果提示");
+        assert!(
+            result.contains("释放") || result.contains("归还") || result.contains("未发现") || result.contains("缓存") || result.contains("回收"),
+            "提示应说明回收结果：{result}"
+        );
         println!("memory release {view:?} {result}");
         assert_eq!(h.app.performance.view, Some(view));
         assert_eq!(h.app.clipboard.lock().items[0].text, "保留文字");
@@ -9241,8 +9245,10 @@ fn calendar_month_refresh_removes_cancelled_cached_event() {
 #[test]
 fn ignored_mail_event_hides_stops_reminders_persists_and_restores() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    let now=chrono::Local::now();let day=now.date_naive();
+    let now=chrono::Local::now();
+    // 会议在 10 分钟后；断言用的日期必须取会议自身的那一天，否则 23:50 之后跨午夜会越界。
     let meeting=crate::mail::Meeting{all_day:false,title:"测试邀请".into(),start:now.timestamp()+600,end:None,at:String::new(),uid:"ignore-me".into()};
+    let day=chrono::DateTime::from_timestamp(meeting.start,0).unwrap().with_timezone(&chrono::Local).date_naive();
     h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:"测试".into(),subject:"邀请".into(),time:String::new(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:Some(meeting.clone()),uid:99});
     h.app.toggle_mail_event(&meeting);
     assert!(h.app.calendar_entries(day).is_empty());

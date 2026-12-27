@@ -1840,6 +1840,8 @@ impl App {
         if self.mail.open_uid.as_ref().is_some_and(|(email,_)|!active(&email.to_ascii_lowercase())){self.mail.open_uid=None;self.mail.manage.auto_read=None;}
         self.mail.privacy.retain(self.mail.recent.iter().chain(&self.mail.manage.trash).chain(&self.mail.reading));
         self.mail.manage.identities.retain(|_,old|accounts.contains(old));
+        // 删掉的账号不再保留本机已读与回收站记录，避免状态文件永久增长。
+        self.mail_prune_local();
         self.mail.manage.next_refresh=0.0;
         self.pending.push(Cmd::MailSync);
     }

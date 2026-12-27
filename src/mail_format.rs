@@ -228,20 +228,32 @@ pub(crate) fn visible_html(html:&str)->String {
     let tag=TAG.get_or_init(||regex::Regex::new(r#"(?is)<\s*(/?)\s*([a-z][a-z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^'">])*)>"#).unwrap());
     let hidden=HIDDEN.get_or_init(||regex::Regex::new(r#"(?is)(?:^|\s)hidden(?:\s|=|/|$)|\bstyle\s*=\s*["'][^"']*(?:display\s*:\s*none|mso-hide\s*:\s*all|visibility\s*:\s*hidden)[^"']*["']"#).unwrap());
     let mut out=String::with_capacity(html.len());let mut stack:Vec<String>=Vec::new();let mut cursor=0;
+    // 隐藏块始终没有闭合时的起点。留着它，结束时才能把被误藏的正文补回来。
+    let mut unclosed_hidden_start:Option<usize>=None;
     for cap in tag.captures_iter(html){
         let hit=cap.get(0).unwrap();let name=cap[2].to_ascii_lowercase();let attrs=&cap[3];
         if stack.is_empty(){out.push_str(&html[cursor..hit.start()]);}
         if &cap[1]=="/" {
             if let Some(at)=stack.iter().rposition(|n|n==&name){stack.truncate(at);}
             else if stack.is_empty(){out.push_str(hit.as_str());}
+            if stack.is_empty(){unclosed_hidden_start=None;}
         }else{
             let skip=!stack.is_empty()||hidden.is_match(attrs);
             if !skip{out.push_str(hit.as_str());}
-            if skip&&!attrs.trim_end().ends_with('/')&&!matches!(name.as_str(),"area"|"base"|"br"|"col"|"embed"|"hr"|"img"|"input"|"link"|"meta"|"param"|"source"|"track"|"wbr"){stack.push(name);}
+            if skip&&!attrs.trim_end().ends_with('/')&&!matches!(name.as_str(),"area"|"base"|"br"|"col"|"embed"|"hr"|"img"|"input"|"link"|"meta"|"param"|"source"|"track"|"wbr"){
+                if stack.is_empty()&&hidden.is_match(attrs){unclosed_hidden_start=Some(hit.start());}
+                stack.push(name);
+            }
         }
         cursor=hit.end();
     }
-    if stack.is_empty(){out.push_str(&html[cursor..]);}out
+    if stack.is_empty(){out.push_str(&html[cursor..]);}
+    else if let Some(start)=unclosed_hidden_start{
+        // 隐藏块到结尾都没有闭合：畸形 HTML，无法判断它本该在哪里结束。
+        // 丢掉剩余正文会让邮件后半段凭空消失，这里把这一段原样补回，宁可多显示预览填充。
+        out.push_str(&html[start..]);
+    }
+    out
 }
 
 fn from_html(html: &str) -> Vec<Line> {
@@ -372,6 +384,26 @@ fn from_html(html: &str) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 未闭合的隐藏块不能吞掉邮件剩余的全部正文。
+    /// 营销邮件的预览填充块经常缺少闭合标签，畸形 HTML 也不罕见。
+    #[test]
+    fn unclosed_hidden_block_does_not_swallow_the_rest_of_the_body() {
+        let html = "<div style=\"display:none\">预览填充<span>真正的正文</span><p>验证码 123456</p>";
+        let visible = visible_html(html);
+        assert!(visible.contains("真正的正文"), "未闭合的隐藏块吞掉了正文：{visible:?}");
+        assert!(visible.contains("123456"), "未闭合的隐藏块吞掉了验证码：{visible:?}");
+    }
+
+    /// 正常闭合的隐藏块仍然要整块隐藏。
+    #[test]
+    fn closed_hidden_block_is_still_removed() {
+        let html = "<div style=\"display:none\">预览填充</div><p>真正的正文</p>";
+        let visible = visible_html(html);
+        assert!(!visible.contains("预览填充"), "已闭合的隐藏块不应显示：{visible:?}");
+        assert!(visible.contains("真正的正文"));
+    }
+
 
     #[test]
     fn decoding_many_unterminated_entities_is_bounded(){

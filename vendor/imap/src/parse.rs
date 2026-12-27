@@ -214,13 +214,28 @@ pub fn parse_mailbox(
 
     loop {
         match imap_proto::parse_response(lines) {
-            Ok((rest, Response::Data { status, code, .. })) => {
+            Ok((rest, Response::Data { status, code, information })) => {
                 lines = rest;
 
-                if let imap_proto::Status::Ok = status {
-                } else {
-                    // how can this happen for a Response::Data?
-                    unreachable!();
+                // RFC 3501 §7.1：服务器可以在带标签响应之前随时发未标记的状态行。
+                // 未标记的 NO 只是警告，本次命令仍可能成功（带标签的 NO / BAD 已由
+                // read_response_onto 提前返回，不会走到这里）；BAD 是协议错误；
+                // BYE 表示服务器即将关闭连接。都不能假定状态一定是 OK。
+                match status {
+                    imap_proto::Status::Ok | imap_proto::Status::No => {}
+                    imap_proto::Status::Bad => {
+                        break Err(Error::Bad(
+                            information.unwrap_or("no explanation given").to_string(),
+                        ));
+                    }
+                    imap_proto::Status::Bye => {
+                        break Err(Error::ConnectionLost);
+                    }
+                    imap_proto::Status::PreAuth => {
+                        break Err(Error::Parse(ParseError::Unexpected(
+                            "unexpected untagged PREAUTH".to_string(),
+                        )));
+                    }
                 }
 
                 use imap_proto::ResponseCode;

@@ -425,6 +425,57 @@ mod protocol {
             let (mut s, _) = session("* LIST (\\Trash) \"/\" \"SpecialTrash\"\r\na2 OK list\r\n");
             assert_eq!(trash(&mut s).unwrap(), "SpecialTrash");
         }
+        /// RFC 3501 §7.1 允许服务器在带标签响应之前随时发未标记的 NO / BAD / BYE。
+        /// 这类行必须变成普通错误或警告，不能让打开文件夹的路径 panic。
+        #[test]
+        fn untagged_status_lines_before_the_tagged_reply_never_panic() {
+            // 未标记的 NO 只是警告：带标签的 OK 才是命令结果，文件夹仍应正常打开。
+            for replies in [
+                "* NO [ALERT] Mailbox is being migrated\r\na2 OK examine\r\n",
+                "* NO [ALERT] Quota near limit\r\n* 5 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\na2 OK examine\r\n",
+            ] {
+                for write in [false, true] {
+                    let (mut s, _) = session(replies);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        select(&mut s, "INBOX", write.then_some(7), write)
+                    }));
+                    let outcome = result.expect("未标记的 NO 不应让打开文件夹 panic");
+                    // 迁移告警不带 UIDVALIDITY，仍应报「邮箱未提供稳定的邮件标识」；
+                    // 配额告警后面跟着完整数据，应正常打开。
+                    if replies.contains("UIDVALIDITY 7") {
+                        assert_eq!(outcome.unwrap(), (7, 5), "{replies}");
+                    } else {
+                        assert!(outcome.is_err(), "{replies}");
+                    }
+                }
+            }
+            // 未标记的 BAD 是协议错误，BYE 表示连接即将关闭：都必须在带标签响应之前中止。
+            for replies in [
+                "* BAD Invalid argument\r\na2 OK examine\r\n",
+                "* BYE Server shutting down\r\na2 OK examine\r\n",
+            ] {
+                for write in [false, true] {
+                    let (mut s, _) = session(replies);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        select(&mut s, "INBOX", write.then_some(7), write)
+                    }));
+                    let outcome = result.expect("未标记的 BAD / BYE 不应让打开文件夹 panic");
+                    assert!(outcome.is_err(), "{replies}");
+                }
+            }
+        }
+        /// 正常的邮箱响应仍然要解析成功，不能因为新增的状态判断而回归。
+        #[test]
+        fn untagged_ok_status_lines_still_open_the_folder() {
+            for write in [false, true] {
+                let (mut s, _) = session(
+                    "* OK [UIDVALIDITY 7] UIDs valid\r\n* 5 EXISTS\r\n* 0 RECENT\r\na2 OK select\r\n",
+                );
+                // 写入时必须带上已确认的 UIDVALIDITY，否则会被当成列表变化而拒绝。
+                let expected = write.then_some(7);
+                assert_eq!(select(&mut s, "INBOX", expected, write).unwrap(), (7, 5));
+            }
+        }
     }
 }
 #[cfg(target_os = "macos")]

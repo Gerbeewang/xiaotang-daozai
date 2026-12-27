@@ -27,18 +27,30 @@ trap cleanup EXIT
 # 移动鼠标的小工具：用 CoreGraphics 发一个鼠标移动事件。
 if command -v swiftc >/dev/null 2>&1; then
     cat > "$helper/move_mouse.swift" <<'SWIFT'
+import ApplicationServices
 import CoreGraphics
 import Foundation
+// 没有辅助功能权限时，系统会静默丢弃合成的鼠标事件，测试会误判成「未展开」。
+guard AXIsProcessTrusted() else { exit(2) }
 let args = CommandLine.arguments
 guard args.count >= 3, let x = Double(args[1]), let y = Double(args[2]) else { exit(1) }
-CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?
-    .post(tap: .cghidEventTap)
+let source = CGEventSource(stateID: .combinedSessionState)
+CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?
+    .post(tap: .cgSessionEventTap)
 SWIFT
     swiftc -O "$helper/move_mouse.swift" -o "$helper/move_mouse" >/dev/null 2>&1 || true
 fi
+# 区分「工具不可用」（1）与「缺少辅助功能权限」（2），权限不足时跳过而不是判失败。
+mouse_unavailable=""
 move_mouse() {
-    [[ -x "$helper/move_mouse" ]] || return 1
+    [[ -x "$helper/move_mouse" ]] || { mouse_unavailable="无法编译鼠标工具（缺少 swiftc）"; return 1; }
     "$helper/move_mouse" "$1" "$2"
+    local status=$?
+    if [[ $status -eq 2 ]]; then
+        mouse_unavailable="缺少辅助功能权限，合成鼠标事件会被系统丢弃"
+        return 1
+    fi
+    return $status
 }
 
 # 读状态日志里的最新一行，截出某个字段。
@@ -78,11 +90,12 @@ else
     check "进程存活" no "启动后退出"
 fi
 
-# 进程在「前台应用」列表里（附件形态不出现在 Dock，但仍是一个可见进程）。
-if osascript -e 'tell application "System Events" to return name of every process whose background only is false' 2>/dev/null | grep -q "daozai"; then
-    check "前台进程可见" yes
+# 进程在 System Events 的进程列表里。附件形态（LSUIElement）本来就在 Dock 和
+# 「前台应用」列表之外，所以不能按 background only is false 过滤，只查进程是否存在。
+if osascript -e 'tell application "System Events" to return name of every process' 2>/dev/null | grep -q "daozai"; then
+    check "进程已注册" yes
 else
-    check "前台进程可见" no "System Events 没有列出 daozai"
+    check "进程已注册" no "System Events 没有列出 daozai"
 fi
 
 # 启动日志：最后停留的阶段应是窗口创建完成之后。
@@ -180,7 +193,7 @@ if move_mouse 900 600; then
         check "移开收起" no "鼠标移开后仍展开（${after}）"
     fi
 else
-    echo "  [跳过] 悬停展开：无法移动鼠标（缺少 swiftc 或辅助功能权限）"
+    echo "  [跳过] 悬停展开与移开收起：${mouse_unavailable:-无法移动鼠标}"
 fi
 
 # 单实例：第二次启动应立即退出。

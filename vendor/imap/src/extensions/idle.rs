@@ -75,16 +75,48 @@ impl<'a, T: Read + Write + 'a> Handle<'a, T> {
         //
         //   a) if there's an error, or
         //   b) *after* we send DONE
+        //
+        // 服务器也可能先发未标记的状态行或数据行，再发续行或带标签的结束行。
+        // 只有读到续行才算进入 IDLE；带标签的结束行说明这条命令已经结束。
+        // 逐行读取，避免把续行当成普通响应一直等到超时。
         let mut v = Vec::new();
-        self.session.readline(&mut v)?;
-        if v.starts_with(b"+") {
-            self.done = false;
-            return Ok(());
+        loop {
+            let start = v.len();
+            self.session.readline(&mut v)?;
+            let line = &v[start..];
+            if line.starts_with(b"+") {
+                self.done = false;
+                return Ok(());
+            }
+            match imap_proto::parse_response(line) {
+                // 带标签的结束行：命令已完成，流仍然同步。
+                Ok((_, imap_proto::Response::Done { status, information, .. })) => {
+                    return match status {
+                        imap_proto::Status::Ok => Err(Error::No(
+                            "server ended IDLE without a continuation".to_string(),
+                        )),
+                        // 服务器明确以 NO / BAD 拒绝 IDLE：连接仍然同步，调用方应改用轮询。
+                        imap_proto::Status::No => Err(Error::No(
+                            information.unwrap_or("no explanation given").to_string(),
+                        )),
+                        imap_proto::Status::Bad => Err(Error::Bad(
+                            information.unwrap_or("no explanation given").to_string(),
+                        )),
+                        _ => Err(Error::ConnectionLost),
+                    };
+                }
+                // 未标记的数据行或状态行：服务器随时可以发，继续读下一行。
+                Ok(_) => continue,
+                Err(nom::Err::Incomplete(_)) => continue,
+                // 无法解析的内容：不能信任这条连接，标记失步后交给调用方重连。
+                Err(_) => {
+                    self.session.mark_desynced();
+                    return Err(Error::Parse(crate::error::ParseError::Invalid(
+                        v.split_off(start),
+                    )));
+                }
+            }
         }
-
-        self.session.read_response_onto(&mut v)?;
-        // We should *only* get a continuation on an error (i.e., it gives BAD or NO).
-        unreachable!();
     }
 
     fn terminate(&mut self) -> Result<()> {

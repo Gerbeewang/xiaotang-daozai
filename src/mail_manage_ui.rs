@@ -137,17 +137,58 @@ impl App{
             self.pending.push(Cmd::MailManage(Request{account,folder,validity,known,extra,action:action.clone()}));
         }
     }
+    /// 本机邮件状态只保留仍存在的账号，且总量封顶。
+    /// 键形如 `{账号指纹}:{UIDVALIDITY}:{UID}`，长期使用只增不减会让文件无限增长，
+    /// 每次操作都要整份克隆并全量写盘。
+    pub(crate) fn mail_prune_local(&mut self) {
+        const MAX_LOCAL_ENTRIES: usize = 2000;
+        let live: HashSet<String> = self.mail.accounts.iter().map(identity).collect();
+        let before = self.mail.manage.local.len();
+        self.mail.manage.local.retain(|k, _| {
+            k.split(':')
+                .next()
+                .is_some_and(|owner| live.contains(owner))
+        });
+        // 仍然超限时按键排序截断，保证同一份状态文件反复裁剪后结果稳定。
+        if self.mail.manage.local.len() > MAX_LOCAL_ENTRIES {
+            let mut keys: Vec<String> = self.mail.manage.local.keys().cloned().collect();
+            keys.sort_unstable();
+            let excess = keys.len() - MAX_LOCAL_ENTRIES;
+            for key in keys.into_iter().take(excess) {
+                self.mail.manage.local.remove(&key);
+            }
+        }
+        if self.mail.manage.local.len() != before {
+            let _ = self.save_local_mail();
+        }
+    }
     pub(crate) fn mail_reload_local(&mut self){
-        self.mail.manage.local=std::fs::read(crate::model::config_dir().join("mail-local-state.json")).ok().and_then(|raw|serde_json::from_slice(&raw).ok()).unwrap_or_default();
+        let path=crate::model::config_dir().join("mail-local-state.json");
+        match std::fs::read(&path) {
+            Ok(raw)=>match serde_json::from_slice(&raw) {
+                Ok(local)=>self.mail.manage.local=local,
+                // 文件存在却解析失败：保留原文件不动，也不清空已读与回收站状态。
+                // 清空的话下一次保存就会把这份损坏的文件覆盖掉，状态永久丢失。
+                Err(_)=>{
+                    self.mail.manage.local_loaded=false;
+                    return;
+                }
+            },
+            // 文件不存在才是真正的空状态。
+            Err(_)=>self.mail.manage.local=Default::default(),
+        }
         self.mail.manage.local_loaded=true;
+        self.mail_prune_local();
     }
     pub(crate) fn mail_locally_removed(&self,item:&Item)->bool{
         !self.settings.mail_sync_operations&&self.mail_local_key(item).and_then(|k|self.mail.manage.local.get(&k)).is_some_and(|f|f.removed)
     }
     pub(crate) fn mail_manage_tick(&mut self){
         if !self.mail.manage.local_loaded{
+            // 状态文件损坏时 mail_reload_local 会保持 local_loaded 为 false，
+            // 这里不能强行置真，否则损坏的文件会在下次保存时被覆盖。
             if !cfg!(test){self.mail_reload_local();}
-            self.mail.manage.local_loaded=true;
+            else{self.mail.manage.local_loaded=true;}
         }
         if !self.mail.manage.pending.is_empty(){return;}
         if let Some((email,uid))=self.mail.manage.auto_read.take(){
@@ -224,6 +265,30 @@ impl App{
 #[cfg(test)]mod tests{
     use super::*;
     fn account()->Account{Account{email:"test@example.com".into(),provider:crate::mail::Provider::Qq,custom:None,enabled:true}}
+    /// 删掉账号后，它留下的本机已读与回收站记录必须一并清掉，状态文件不能只增不减。
+    #[test]fn pruning_drops_entries_of_removed_accounts_and_keeps_live_ones(){
+        let ctx=eframe::egui::Context::default();let mut app=App::new(&ctx,Default::default());
+        let kept=account();
+        let mut removed=account();removed.email="[邮箱13]".into();
+        app.mail.accounts=vec![kept.clone()];
+        for uid in 1..=5{app.mail.manage.local.insert(format!("{}:7:{uid}",identity(&kept)),LocalFlags{seen:Some(true),removed:false});}
+        for uid in 1..=5{app.mail.manage.local.insert(format!("{}:7:{uid}",identity(&removed)),LocalFlags{seen:Some(true),removed:true});}
+        app.mail_prune_local();
+        assert_eq!(app.mail.manage.local.len(),5,"已删账号的记录应全部清掉");
+        assert!(app.mail.manage.local.keys().all(|k|k.starts_with(&identity(&kept))));
+    }
+    /// 长期使用只增不减会让状态文件无限增长，总量必须有上限。
+    #[test]fn pruning_caps_the_total_number_of_entries(){
+        let ctx=eframe::egui::Context::default();let mut app=App::new(&ctx,Default::default());
+        let a=account();app.mail.accounts=vec![a.clone()];
+        for uid in 1..=2500{app.mail.manage.local.insert(format!("{}:7:{uid}",identity(&a)),LocalFlags{seen:Some(true),removed:false});}
+        app.mail_prune_local();
+        assert!(app.mail.manage.local.len()<=2000,"总量必须封顶，实际 {}",app.mail.manage.local.len());
+        // 同一份状态反复裁剪后结果必须稳定，不能每次都换一批条目。
+        let after=app.mail.manage.local.keys().cloned().collect::<std::collections::BTreeSet<_>>();
+        app.mail_prune_local();
+        assert_eq!(app.mail.manage.local.keys().cloned().collect::<std::collections::BTreeSet<_>>(),after);
+    }
     #[test]fn failed_server_operation_keeps_the_message_and_reports_error(){
         let ctx=eframe::egui::Context::default();let mut app=App::new(&ctx,Default::default());let a=account();app.mail.accounts=vec![a.clone()];
         app.mail_manage_request(None,Folder::Inbox,Action::Load);

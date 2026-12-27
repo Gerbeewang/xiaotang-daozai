@@ -84,7 +84,14 @@ fn decode(bytes: &[u8]) -> Result<Node, Failure> {
 
 fn endpoint(cfg: &Config) -> Result<url::Url, Failure> {
     let base = url::Url::parse(&cfg.base()).map_err(|_| invalid())?;
-    let local = base.host_str().is_some_and(|h| h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    // 与 normalize_server 保持一致：主机名形式的 localhost 和 IPv6 回环都算本机，
+    // 否则配置校验通过、同步时却报「地址不安全」，用户无从得知原因。
+    // host_str() 对 IPv6 返回带方括号的 "[::1]"，直接 parse 会失败，所以用 Host 枚举判断。
+    let local = base.host().is_some_and(|host| match host {
+        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    });
     if !(base.scheme() == "https" || base.scheme() == "http" && local) || !base.username().is_empty() || base.password().is_some() { return Err(Failure::text("日历服务器地址不安全")); }
     // 用户可能直接粘贴完整的 ActiveSync 地址；只填主机名时补上标准路径。
     if base.path().trim_end_matches('/').to_ascii_lowercase().ends_with("/microsoft-server-activesync") {
@@ -314,6 +321,10 @@ fn event_ics(item: &Node, fallback_uid: &str) -> Result<String, Failure> {
         if bytes.len() != 172 { return Err(invalid()); }
         let number = |at| i32::from_le_bytes(bytes[at..at+4].try_into().unwrap()) as i64;
         offset = -(number(0) + number(84)) * 60;
+        // 偏移量由两个任意 i32 相加再乘 60 得到，量级可达 ±8170 年。
+        // 真实时区不会超出 ±14 小时，畸形的 TimeZone 字段必须在这里就拒绝，
+        // 否则全天日程的日期会被推到离谱的年份且不报错。
+        if !(-14*3600..=14*3600).contains(&offset) { return Err(invalid()); }
         if item.child(CAL, 0x1b).is_some() && bytes[154..156] != [0, 0] {
             return Err(Failure::text("暂不支持含夏令时切换的重复日程"));
         }
@@ -425,6 +436,30 @@ mod tests {
         assert!(ics.contains("DTEND;VALUE=DATE:20261104\n"));
         assert!(parsed(&all_day)[0].all_day);
     }
+    /// 畸形的 TimeZone 字段不能把日程日期算到离谱的年份。
+    /// 偏移量由两个任意 i32 相加再乘 60 得到，量级可达 ±8170 年。
+    #[test]
+    fn malformed_timezone_bias_is_rejected_instead_of_shifting_dates_by_millennia() {
+        use base64::Engine;
+        for (label, bias, standard_bias) in [
+            ("bias 溢出", i32::MAX, i32::MAX),
+            ("bias 负溢出", i32::MIN, i32::MIN),
+            ("bias 离谱", 1_000_000, 0),
+        ] {
+            let mut timezone = [0u8; 172];
+            timezone[..4].copy_from_slice(&bias.to_le_bytes());
+            timezone[84..88].copy_from_slice(&standard_bias.to_le_bytes());
+            let mut item = sample();
+            item.children.retain(|n| !matches!(n.tag, 0x27 | 0x12));
+            item.children.extend([
+                node(CAL, 5, &base64::engine::general_purpose::STANDARD.encode(timezone), vec![]),
+                node(CAL, 0x27, "20261102T170000Z", vec![]),
+                node(CAL, 0x12, "20261102T180000Z", vec![]),
+            ]);
+            assert!(event_ics(&item, "fallback").is_err(), "{label}：离谱的偏移量必须被拒绝");
+        }
+    }
+
     #[test]
     fn exchange_fetch_reads_only_calendar_and_follows_every_page() {
         use std::{io::Write, net::TcpListener};
@@ -666,6 +701,22 @@ mod tests {
         assert!(check_status(&Node::default(), AIR, 0x0e, "Exchange").is_err());
         let cfg = Config { provider: Provider::WeCom, username: "demo".into(), href: None, server: Some("http://wecom.work".into()) };
         assert!(endpoint(&cfg).is_err());
+    }
+    /// 配置校验接受的本机地址，同步时也必须接受，两者不能不一致。
+    #[test]
+    fn loopback_endpoints_are_accepted_in_every_form_normalize_server_allows() {
+        for server in [
+            "http://localhost:8080",
+            "http://LOCALHOST:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            let cfg = Config { provider: Provider::WeCom, username: "demo".into(), href: None, server: Some(server.into()) };
+            assert!(endpoint(&cfg).is_ok(), "{server}：配置校验接受的本机地址，同步时不能拒绝");
+        }
+        // 非本机的明文地址仍然必须拒绝。
+        let public = Config { provider: Provider::WeCom, username: "demo".into(), href: None, server: Some("http://example.com".into()) };
+        assert!(endpoint(&public).is_err());
     }
     #[test]
     fn calendar_weekly_rule_uses_local_weekday_across_utc_midnight() {

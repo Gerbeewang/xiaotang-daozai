@@ -601,11 +601,13 @@ pub(crate) fn ics_datetime(value: &str, tz: Option<&str>) -> Option<chrono::Date
         return chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()?.and_hms_opt(0, 0, 0)?.and_local_timezone(chrono::Local).earliest();
     }
     let time = chrono::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?;
+    // 夏令时回拨那一个小时会出现两次，本地时刻无法唯一确定。
+    // 丢弃整场会议会让邀请凭空消失，这里统一取较早的那次，与全天日程的处理一致。
     if let Some(tz) = tz {
         let zone: chrono_tz::Tz = tz.parse().ok()?;
-        Some(zone.from_local_datetime(&time).single()?.with_timezone(&chrono::Local))
+        Some(zone.from_local_datetime(&time).earliest()?.with_timezone(&chrono::Local))
     } else {
-        chrono::Local.from_local_datetime(&time).single()
+        chrono::Local.from_local_datetime(&time).earliest()
     }
 }
 
@@ -753,6 +755,7 @@ Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
         assert_eq!(code_of(&parsed).as_deref(), Some("906213"));
     }
 
+
     #[test]
     fn accounts_roundtrip_without_secrets() {
         let items = vec![
@@ -876,6 +879,21 @@ END:VCALENDAR\r\n";
         assert_eq!(m.start, chrono::DateTime::parse_from_rfc3339("2026-10-30T13:00:00Z").unwrap().timestamp());
         let unknown = "BEGIN:VEVENT\nDTSTART;TZID=Unknown/Zone:20261030T090000\nEND:VEVENT\n";
         assert!(meeting_of(unknown).is_none());
+    }
+
+
+    /// 夏令时回拨那一个小时会出现两次，本地时刻无法唯一确定。
+    /// 这类邀请不能被静默丢弃，必须按较早的那次解析。
+    #[test]
+    fn ics_ambiguous_dst_fallback_hour_still_yields_a_meeting() {
+        // America/New_York 2026-11-01 01:30 出现两次（EDT 与 EST）。
+        let named = "BEGIN:VEVENT\nSUMMARY:回拨\nDTSTART;TZID=America/New_York:20261101T013000\nEND:VEVENT\n";
+        let m = meeting_of(named).expect("回拨歧义时刻的会议不应被丢弃");
+        // 较早的一次是 EDT（UTC-4），对应 05:30Z。
+        assert_eq!(m.start, chrono::DateTime::parse_from_rfc3339("2026-11-01T05:30:00Z").unwrap().timestamp());
+        // 不带 TZID 时按本机时区解析，同样不能丢弃。
+        let local = "BEGIN:VEVENT\nSUMMARY:本机回拨\nDTSTART:20261101T013000\nEND:VEVENT\n";
+        assert!(meeting_of(local).is_some(), "本机时区的歧义时刻也不应被丢弃");
     }
 
     #[test]
