@@ -16,9 +16,9 @@
 
 ## 下载安装
 
-**适用于 Apple 芯片 Mac（M 系列，arm64）。** 当前安装包不支持 Intel Mac。
+**适用于 Intel Mac 与 Apple 芯片 Mac（M 系列）。** 安装包是通用（universal）二进制，同一个 DMG 同时包含 x86_64 与 arm64 两个架构。
 
-1. 打开[最新正式版](https://github.com/Gerbeewang/xiaotang-daozai/releases/latest)，在 **Assets** 中下载以 `-macos-arm64.dmg` 结尾的文件。
+1. 打开[最新正式版](https://github.com/Gerbeewang/xiaotang-daozai/releases/latest)，在 **Assets** 中下载以 `-macos-universal.dmg` 结尾的文件。
 2. 打开 DMG，把「岛仔」拖入「应用程序」文件夹。
 3. 从「应用程序」启动岛仔。点击屏幕顶部菜单栏的「岛」可打开设置、切换开机启动或退出。岛仔不会在程序坞中显示图标。
 

@@ -50,7 +50,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("发布私钥与本仓库公钥不匹配".into());
     }
     let path = PathBuf::from(argument);
-    let name = format!("Daozai-{}-macos-arm64.dmg", env!("CARGO_PKG_VERSION"));
+    let name = format!(
+        "Daozai-{}-macos-universal.dmg",
+        env!("CARGO_PKG_VERSION")
+    );
     if path.file_name().and_then(|s| s.to_str()) != Some(&name) {
         return Err("请核对版本号和架构".into());
     }

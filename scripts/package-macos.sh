@@ -21,25 +21,37 @@ echo "==> 构建 release 版本 $version"
 export PATH="$HOME/.cargo/bin:$PATH"
 arch="$(uname -m)"
 if [[ "$arch" != "arm64" ]]; then
-    echo "请在 Apple 芯片 Mac 上构建 arm64 安装包" >&2
+    echo "请在 Apple 芯片 Mac 上构建通用（universal）安装包" >&2
     exit 1
 fi
 # 发布包的 panic 位置和依赖源码路径不应包含开发者主目录。
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
-cargo build --locked --release --bin daozai
+# 两个架构用同一个最低系统版本，与 Info.plist 的 LSMinimumSystemVersion 保持一致。
+export MACOSX_DEPLOYMENT_TARGET=11.0
+# 通用包同时带 arm64 与 x86_64，Intel Mac 与 Apple 芯片用同一个 DMG。
+targets=(aarch64-apple-darwin x86_64-apple-darwin)
+for target in "${targets[@]}"; do
+    rustup target list --installed | grep -qx "$target" || rustup target add "$target"
+    cargo build --locked --release --bin daozai --target "$target"
+done
 
-binary="$project_root/target/release/daozai"
-if [[ ! -x "$binary" ]]; then
-    echo "找不到可执行文件：$binary" >&2
-    exit 1
-fi
+slices=()
+for target in "${targets[@]}"; do
+    slice="$project_root/target/$target/release/daozai"
+    if [[ ! -x "$slice" ]]; then
+        echo "找不到可执行文件：$slice" >&2
+        exit 1
+    fi
+    slices+=("$slice")
+done
 
 echo "==> 组装 .app"
 rm -rf "$staging"
 app="$staging/$app_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/daozai"
+/usr/bin/lipo -create "${slices[@]}" -output "$app/Contents/MacOS/daozai"
 chmod +x "$app/Contents/MacOS/daozai"
+/usr/bin/lipo -info "$app/Contents/MacOS/daozai"
 cp LICENSE THIRD_PARTY_NOTICES.txt "$app/Contents/Resources/"
 
 # 图标：把 PNG 转成各尺寸的 iconset，再合成 .icns。
@@ -106,7 +118,7 @@ codesign --verify --deep --strict "$app"
 
 echo "==> 生成 .dmg"
 mkdir -p "$output_dir"
-dmg="$output_dir/Daozai-$version-macos-arm64.dmg"
+dmg="$output_dir/Daozai-$version-macos-universal.dmg"
 rm -f "$dmg"
 # 临时读写镜像，拷入 .app 和「应用程序」快捷方式后转为只读。
 

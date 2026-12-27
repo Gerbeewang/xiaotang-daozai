@@ -66,9 +66,9 @@
 # Git 与版本号
 
 - 每次完成代码改动后，主动在本地 `git commit`，留存一个历史版本；提交后询问用户是否要推送到 GitHub 仓库（`git push` 前必须得到确认）。分支与合并流程按上文「分支与环境」和「对话工作方式」执行。
-- 版本号格式 `vX.Y.Z`，基于项目当前版本递增（当前 `v1.3.1`）：
-- 修 bug：末位 +1，例如 `v1.3.1` → `v1.3.2`
-- 加功能：中间位 +1，例如 `v1.3.1` → `v1.4.0`
+- 版本号格式 `vX.Y.Z`，基于项目当前版本递增（当前 `v1.4.0`）：
+- 修 bug：末位 +1，例如 `v1.4.0` → `v1.4.1`
+- 加功能：中间位 +1，例如 `v1.4.0` → `v1.5.0`
 - 大版本更新：判断需要升大版本号时，先询问用户再改。
 - 版本号写在 `Cargo.toml` 的 `version` 字段，并同步更新 `Cargo.lock` 与 `CHANGELOG.md`。
 
@@ -76,19 +76,19 @@
 
 ### 项目简介
 - 是什么：岛仔（Daozai）macOS 桌面伙伴与信息岛，基于小唐（Renly1994）开源项目的 macOS 分支；仓库为 `Gerbeewang/xiaotang-daozai`。
-- 给谁用：Apple 芯片 Mac（arm64）用户，用于在屏幕边缘查看音乐、待办、置物架、剪贴板、日程、系统性能、邮箱和 AI 额度等。
+- 给谁用：Intel Mac 与 Apple 芯片 Mac 用户，用于在屏幕边缘查看音乐、待办、置物架、剪贴板、日程、系统性能、邮箱和 AI 额度等。
 
 ### 技术栈
 - 语言 / 框架：Rust（edition 2021）+ egui / eframe 0.31（glow、wgpu）；macOS 原生壳用 objc2 / AppKit。
 - 包管理器：Cargo（`--locked` 锁定依赖）。
-- 运行环境：macOS 11.0+，Apple 芯片（arm64），无窗口录制与测试另支持 Linux。
+- 运行环境：macOS 11.0+，Intel（x86_64）与 Apple 芯片（arm64），无窗口录制与测试另支持 Linux。
 
 ### 常用命令
 - 安装依赖：安装 Xcode 命令行工具和 Rust stable（`rustup`）。
 - 本地运行：`DAOZAI_DATA_DIR="$(mktemp -d)" cargo run --locked --bin daozai`
 - 测试：`cargo test --locked --lib --bin daozai --tests -- --test-threads=4`；Node 测试 `node --test tests/*.test.mjs`
 - 构建：`cargo build --locked --release --bin daozai`
-- 打包：`bash scripts/package-macos.sh`（输出 `dist/Daozai-<版本号>-macos-arm64.dmg`）
+- 打包：`bash scripts/package-macos.sh`（输出 `dist/Daozai-<版本号>-macos-universal.dmg`，arm64 与 x86_64 通用二进制）
 - 冒烟测试：`bash scripts/smoke-macos.sh [可执行文件路径]`
 - 代码检查 / 格式化：未配置 rustfmt / clippy；脚本改动用 `bash -n scripts/package-macos.sh` 做语法检查。
 
@@ -107,7 +107,7 @@
 - 不要提交 / 不要外泄：个人配置、授权码、Cookie、编译产物、真实账号数据；签名目录 `~/Library/Application Support/Daozai Release Signing/` 和更新私钥 `~/.config/daozai-release/update.pk8` 切勿提交。
 
 ### 提交规范
-- commit message 用中文说明改动，例如「修复 …」「发布岛仔 macOS v1.3.1」。
+- commit message 用中文说明改动，例如「修复 …」「发布岛仔 macOS v1.4.0」。
 - 小修复直接提交 `main`；新功能和较大改动走 `feat/…`、`fix/…` 并先合进 `test/acceptance`。
 
 ### 完成标准（DoD）
