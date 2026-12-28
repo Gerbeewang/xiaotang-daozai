@@ -66,9 +66,9 @@
 # Git 与版本号
 
 - 每次完成代码改动后，主动在本地 `git commit`，留存一个历史版本；提交后询问用户是否要推送到 GitHub 仓库（`git push` 前必须得到确认）。分支与合并流程按上文「分支与环境」和「对话工作方式」执行。
-- 版本号格式 `vX.Y.Z`，基于项目当前版本递增（当前 `v1.4.1`）：
-- 修 bug：末位 +1，例如 `v1.4.1` → `v1.4.2`
-- 加功能：中间位 +1，例如 `v1.4.1` → `v1.5.0`
+- 版本号格式 `vX.Y.Z`，基于项目当前版本递增（当前 `v1.4.2`）：
+- 修 bug：末位 +1，例如 `v1.4.2` → `v1.4.3`
+- 加功能：中间位 +1，例如 `v1.4.2` → `v1.5.0`
 - 大版本更新：判断需要升大版本号时，先询问用户再改。
 - 版本号写在 `Cargo.toml` 的 `version` 字段，并同步更新 `Cargo.lock` 与 `CHANGELOG.md`。
 
@@ -107,7 +107,7 @@
 - 不要提交 / 不要外泄：个人配置、授权码、Cookie、编译产物、真实账号数据；签名目录 `~/Library/Application Support/Daozai Release Signing/` 和更新私钥 `~/.config/daozai-release/update.pk8` 切勿提交。
 
 ### 提交规范
-- commit message 用中文说明改动，例如「修复 …」「发布岛仔 macOS v1.4.1」。
+- commit message 用中文说明改动，例如「修复 …」「发布岛仔 macOS v1.4.2」。
 - 小修复直接提交 `main`；新功能和较大改动走 `feat/…`、`fix/…` 并先合进 `test/acceptance`。
 
 ### 完成标准（DoD）

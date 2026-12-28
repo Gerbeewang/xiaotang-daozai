@@ -1011,7 +1011,9 @@ pub fn file_glyph(c: &Card, kind: FileKind, cx: f32, cy: f32, size: f32) {
 const YELLOW_SOFT: Color32 = Color32::from_rgb(255, 214, 92);
 
 // 时段文字弱化，数字保持原有字号与字重。
-fn clock_parts(text: &str) -> (&str, &str, bool) {
+// 公开给常驻日期的宽度测量复用：测量和绘制必须用同一套拆分规则，
+// 否则英文的「06:00 AM」和「Early morning 06:00」会算错岛体宽度。
+pub(crate) fn clock_parts(text: &str) -> (&str, &str, bool) {
     match text.rsplit_once(' ') {
         Some((digits, period @ ("AM" | "PM"))) => (digits, period, true),
         Some((period, digits)) => (digits, period, false),

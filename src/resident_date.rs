@@ -97,12 +97,15 @@ impl ResidentDay {
             }
         };
         let clock_space = clock.map_or(0.0, |clock| {
-            let width = if let Some((period, digits)) = clock.split_once(' ') {
-                measure(period, size::PILL_CLOCK * 0.72, W::Semibold)
-                    + 4.0
-                    + measure(digits, size::PILL_CLOCK, W::Bold)
+            // 与 paint::clock 的绘制规则保持一致：英文的「06:00 AM」把 AM 当后缀，
+            // 「Early morning 06:00」把整段时段当前缀。分开测量会算错岛体宽度。
+            let (digits, period, _) = crate::paint::clock_parts(clock);
+            let width = if period.is_empty() {
+                measure(digits, size::PILL_CLOCK, W::Bold)
             } else {
-                measure(clock, size::PILL_CLOCK, W::Bold)
+                measure(digits, size::PILL_CLOCK, W::Bold)
+                    + 4.0
+                    + measure(period, size::PILL_CLOCK * 0.72, W::Semibold)
             };
             width + CLOCK_GAP
         });
@@ -234,5 +237,54 @@ impl ResidentDay {
     fn side_text(c: &Card, x: f32, y: f32, text: &str, size: f32, weight: W, color: Color32) {
         let fitted_size = size * (30.0 / c.text_w(text, size, weight)).min(1.0);
         c.centered_text(x, y, text, fitted_size, weight, color, H::Center);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测量与绘制必须用同一套时段/数字拆分规则。
+    /// 英文的「06:00 AM」把 AM 当后缀，「Early morning 06:00」把整段时段当前缀；
+    /// 早期用 split_once(' ') 测量，与 paint::clock_parts 的 rsplit_once 不一致，
+    /// 会让常驻槽宽度算错、日期组不居中。
+    #[test]
+    fn clock_measurement_splits_the_same_way_as_drawing() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_without_tibetan());
+        // 字体要跑过一帧才可用。
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let date = ResidentDay::Gregorian { date: "10月28日".into(), short: "10/28".into() };
+        for (clock, digits, period) in [
+            ("上午 06:00", "06:00", "上午"),
+            ("06:00", "06:00", ""),
+            ("06:00 AM", "06:00", "AM"),
+            ("Early morning 06:00", "06:00", "Early morning"),
+            ("Night 23:30", "23:30", "Night"),
+        ] {
+            let measure = |text: &str, size: f32, weight: W| {
+                ctx.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(text.to_owned(), theme::font(size, weight), theme::WHITE)
+                        .size()
+                        .x
+                })
+            };
+            // group_width 里时钟部分的宽度：按绘制规则应是 数字(全字号) + 4 + 时段(0.72 倍)。
+            let expected = if period.is_empty() {
+                measure(digits, size::PILL_CLOCK, W::Bold)
+            } else {
+                measure(digits, size::PILL_CLOCK, W::Bold)
+                    + 4.0
+                    + measure(period, size::PILL_CLOCK * 0.72, W::Semibold)
+            };
+            let date_only = date.group_width(&ctx, None);
+            let with_clock = date.group_width(&ctx, Some(clock));
+            assert!(
+                (with_clock - date_only - CLOCK_GAP - expected).abs() < 0.01,
+                "{clock}：测量宽度应与绘制一致，期望 {expected}，实际 {}",
+                with_clock - date_only - CLOCK_GAP
+            );
+        }
     }
 }
