@@ -5407,6 +5407,14 @@ impl App {
         // 邮件和日历两条来源撞上了也只弹一次。
         let lead = self.settings.mail_ics as i64 * 60;
         let now_ts = chrono::Local::now().timestamp();
+        // 已提醒过的会议按 {uid}|{开始时间} 记录。开始时间已过去很久的条目不可能再触发提醒，
+        // 每次检查时顺手清掉，避免这个集合在长期运行后无限增长。
+        let expired = now_ts - 30 * 86400;
+        self.mail.fired.retain(|key| {
+            key.rsplit_once('|')
+                .and_then(|(_, start)| start.parse::<i64>().ok())
+                .is_none_or(|start| start > expired)
+        });
         let mut picks = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         // 会议提醒点开后进入日程页；日程模块关闭时不再提醒（含邮件邀请）。

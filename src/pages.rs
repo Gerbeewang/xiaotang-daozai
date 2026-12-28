@@ -1101,8 +1101,14 @@ impl App {
     // ================= 剪贴板（置物架第二个分栏） =================
     fn page_clipboard(&mut self, c: &Card, header: &Card, _env: &Env, _cmds: &mut Vec<Cmd>) {
         let include_copied = self.settings.clipboard_history;
-        let items = self.clipboard.lock().display_items(include_copied);
-        if !include_copied && items.is_empty() {
+        // 每帧只克隆窗口内要画的几行；总数和未固定条数用索引统计，不拷贝文本。
+        let (total, recent) = {
+            let history = self.clipboard.lock();
+            let order = history.display_order(include_copied);
+            let recent = order.iter().filter(|&&index| !history.items[index].pinned).count();
+            (order.len(), recent)
+        };
+        if !include_copied && total == 0 {
             c.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
             c.text(209.5, 66.0, crate::tr!("剪贴板记录已关闭", "Clipboard history is off"), 12.0, W::Semibold, theme::WHITE, H::Center);
             c.text(209.5, 82.0, crate::tr!("仍可拖入选中的文字，开启后也会记录复制的内容", "Drag text here, or turn on clipboard history"), size::TINY, W::Regular, theme::GRAY, H::Center);
@@ -1111,8 +1117,7 @@ impl App {
             if r.clicked() { self.settings.clipboard_history = true; self.clipboard.set_enabled(true); self.settings.save(); }
             return;
         }
-        let n = items.len();
-        let recent = items.iter().filter(|clip| !clip.pinned).count();
+        let n = total;
         self.clip_first = self.clip_first.min(n.saturating_sub(CLIP_ROWS));
 
         // 右上：条数与「清空」（只清未固定的）。
@@ -1163,7 +1168,8 @@ impl App {
         }
         enum Action { Copy, Top, Pin, Delete }
         let mut action = None;
-        for (row, clip) in items.iter().skip(self.clip_first).take(CLIP_ROWS).enumerate() {
+        let items = self.clipboard.lock().display_window(include_copied, self.clip_first, CLIP_ROWS);
+        for (row, clip) in items.iter().enumerate() {
             let y = 44.0 + row as f32 * 22.5;
             let key = clip.text.as_str();
             let widget_key = egui::Id::new(key);

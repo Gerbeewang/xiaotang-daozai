@@ -102,6 +102,31 @@ impl History {
         items
     }
 
+    /// 显示顺序下的条目索引，不克隆文本。
+    /// 界面每帧只需要渲染窗口内的几行，先取索引再按需克隆，避免每帧拷贝全部历史。
+    pub(crate) fn display_order(&self, include_copied: bool) -> Vec<usize> {
+        let mut order: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| include_copied || item.dropped)
+            .map(|(index, _)| index)
+            .collect();
+        // 稳定排序，保留所有未置顶条目的最近复制顺序。
+        order.sort_by_key(|&index| (self.items[index].top_order.is_none(), self.items[index].top_order));
+        order
+    }
+
+    /// 显示顺序下第 `first` 行起的 `rows` 行，只克隆这一小段。
+    pub(crate) fn display_window(&self, include_copied: bool, first: usize, rows: usize) -> Vec<Clip> {
+        self.display_order(include_copied)
+            .into_iter()
+            .skip(first)
+            .take(rows)
+            .map(|index| self.items[index].clone())
+            .collect()
+    }
+
     pub(crate) fn toggle_top(&mut self, text: &str) -> Option<bool> {
         let index = self.position(text)?;
         let topped = self.items[index].top_order.take().is_none();
