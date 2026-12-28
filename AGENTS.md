@@ -127,6 +127,7 @@
 - **岛仔是 `Accessory` 形态**：不在 Dock，也不在 System Events 的 `background only is false` 列表里，检查进程是否存在不要按该属性过滤。
 - **`url` crate 的 `host_str()` 对 IPv6 返回带方括号的 `"[::1]"`**：判断回环地址要用 `url::Host` 枚举，直接 `parse::<IpAddr>()` 会失败。
 - **通用包发布**：DMG 改名后要同步 `examples/sign_update.rs` 里的文件名常量，否则签名工具会拒绝签名。
-- **已接受的技术债（v1.4.3 审计结论，勿重复讨论）**：
+- **已接受的技术债（v1.4.3 审计结论，用户已确认接受，勿重复讨论）**：
   - 剪贴板 `changed()` 在持锁状态下做 `atomic_write`（含 `sync_all`），实测每次复制阻塞 UI 线程约 4 ms。**不改**：`drop_text`（`src/clipboard.rs:64-69`）的「写盘失败就恢复列表」依赖同步写盘的返回值，改异步会让磁盘写失败时用户看到成功提示、退出后记录消失。数据完整性优先于 4 ms 延迟。
   - 设置界面每帧两次 `format!("{:?}", self.settings)`（111 字段）。**不改**：实测每帧 6.3 µs，占 60fps 帧预算的 0.04%，且 `src/extras.rs` 的 `if !self.settings_open{return;}` 在格式化之前，窗口关闭时不执行。改成显式脏标记需要让所有修改 settings 的路径都递增版本号，漏一处就会导致设置不保存。
+- **审计验收边界（用户已确认）**：`plugin_*` 子系统（约 5000 行）全部由 `#[cfg(feature="sdk-js")]` 门控（`src/lib.rs:56-67`），发布构建 `cargo build --locked --release` 不带 `--features`，这些模块不编译、发布版不可达，因此不在发布版审计范围内。开发或录制版开启 `sdk-js` 时才需要单独审计。
