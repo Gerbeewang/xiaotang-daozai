@@ -107,6 +107,18 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>岛仔需要访问文稿文件夹，才能显示文件置物架的缩略图。</string>
     <key>NSDownloadsFolderUsageDescription</key>
     <string>岛仔需要访问下载文件夹，才能显示文件置物架的缩略图。</string>
+    <!-- 仅对国内镜像站域名允许 HTTP 回退下载，不开启全局明文加载。 -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>www.gerbee.top</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+        </dict>
+    </dict>
 </dict>
 </plist>
 PLIST

@@ -1,5 +1,5 @@
-//! 只接受随当前应用固定的公钥签发的安装包。GitHub 提供下载位置与元数据。
-use super::{http_agent_builder, CURRENT};
+//! 只接受随当前应用固定的公钥签发的安装包。GitHub 优先，失败自动回退镜像站。
+use super::{http_agent_builder_with_timeout, update_agent_builder, Source, CURRENT};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{
     digest,
@@ -9,7 +9,7 @@ use ring::{
 use std::{
     ffi::CString,
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt},
@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     time::Duration,
@@ -26,10 +26,12 @@ use std::{
 const PUBLIC_KEY: &str = include_str!("../../assets/macos-update.pub");
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 const EXECUTABLE: &str = "Contents/MacOS/daozai";
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Package {
-    url: String,
+    urls: Vec<String>,
+    source: Source,
     version: String,
     size: u64,
     digest: String,
@@ -40,15 +42,37 @@ impl Package {
     pub(super) fn verified(
         name: &str,
         version: &str,
-        url: &str,
+        primary_url: &str,
+        fallback_url: Option<&str>,
         asset: &serde_json::Value,
         body: &str,
+        source: Source,
+    ) -> Option<Self> {
+        let key = STANDARD.decode(PUBLIC_KEY.trim()).ok()?;
+        Self::verified_with_key(name, version, primary_url, fallback_url, asset, body, source, &key)
+    }
+
+    fn verified_with_key(
+        name: &str,
+        version: &str,
+        primary_url: &str,
+        fallback_url: Option<&str>,
+        asset: &serde_json::Value,
+        body: &str,
+        source: Source,
+        key: &[u8],
     ) -> Option<Self> {
         let size = asset["size"]
             .as_u64()
             .filter(|s| (1..=MAX_PACKAGE).contains(s))?;
-        let digest = asset["digest"].as_str()?;
-        let hex = digest.strip_prefix("sha256:")?;
+        let (digest, hex) = match asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:").map(|h| (d.to_owned(), h))) {
+            Some(pair) => pair,
+            None if source == Source::Mirror => {
+                let h = asset["sha256"].as_str()?;
+                (format!("sha256:{h}"), h)
+            }
+            None => return None,
+        };
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
@@ -57,12 +81,16 @@ impl Package {
             .lines()
             .find_map(|line| line.trim().strip_prefix(&prefix)?.strip_suffix(" -->"))?;
         let sig = STANDARD.decode(encoded).ok()?;
-        let key = STANDARD.decode(PUBLIC_KEY.trim()).ok()?;
-        if !valid_signature(&key, &sig, name, size, digest) {
+        if !valid_signature(key, &sig, name, size, &digest) {
             return None;
         }
+        let mut urls = vec![primary_url.to_owned()];
+        if let Some(fallback) = fallback_url {
+            urls.push(fallback.to_owned());
+        }
         Some(Self {
-            url: url.to_owned(),
+            urls,
+            source,
             version: version.to_owned(),
             size,
             digest: hex.to_owned(),
@@ -80,6 +108,7 @@ fn valid_signature(key: &[u8], sig: &[u8], name: &str, size: u64, digest: &str) 
 pub(super) struct Task {
     rx: mpsc::Receiver<Result<Prepared, String>>,
     received: Arc<AtomicU64>,
+    switching: Arc<AtomicBool>,
     size: u64,
 }
 
@@ -89,15 +118,17 @@ impl Task {
         let task = Self {
             rx,
             received: Arc::default(),
+            switching: Arc::default(),
             size: pkg.size,
         };
         let received = task.received.clone();
+        let switching = task.switching.clone();
         let ctx = ctx.clone();
         let viewport = ctx.viewport_id();
         std::thread::Builder::new()
             .name("daozai-install".into())
             .spawn(move || {
-                let result = prepare(&pkg, &received);
+                let result = prepare(&pkg, &received, &switching);
                 let _ = tx.send(result);
                 ctx.request_repaint_of(viewport);
                 ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
@@ -113,6 +144,10 @@ impl Task {
 
     pub(super) fn progress(&self) -> f32 {
         self.received.load(Ordering::Relaxed) as f32 / self.size as f32
+    }
+
+    pub(super) fn switching_to_mirror(&self) -> bool {
+        self.switching.load(Ordering::Relaxed)
     }
 
     pub(super) fn poll(&self) -> Option<Result<(), String>> {
@@ -162,62 +197,139 @@ fn allowed_redirect(location: &str) -> bool {
     })
 }
 
-fn download(pkg: &Package, file: fs::File, progress: &AtomicU64) -> Result<(), String> {
-    let agent = http_agent_builder()?
+enum FetchError {
+    Network(String),
+    Invalid(String),
+    Write(String),
+}
+
+impl FetchError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Network(s) | Self::Invalid(s) | Self::Write(s) => s,
+        }
+    }
+}
+
+fn download(
+    pkg: &Package,
+    file: &mut fs::File,
+    progress: &AtomicU64,
+    switching: &AtomicBool,
+) -> Result<(), String> {
+    download_with(pkg, file, progress, switching, |is_mirror| {
+        if is_mirror {
+            update_agent_builder(None, DOWNLOAD_TIMEOUT)
+        } else {
+            http_agent_builder_with_timeout(DOWNLOAD_TIMEOUT)
+        }
+    })
+}
+
+fn download_with(
+    pkg: &Package,
+    file: &mut fs::File,
+    progress: &AtomicU64,
+    switching: &AtomicBool,
+    make_agent: impl Fn(bool) -> Result<ureq::AgentBuilder, String>,
+) -> Result<(), String> {
+    if pkg.urls.is_empty() {
+        return Err(download_error());
+    }
+    let mut last_err = None;
+    for (index, url) in pkg.urls.iter().enumerate() {
+        let is_mirror = pkg.source == Source::Mirror || index > 0;
+        if index > 0 {
+            switching.store(true, Ordering::Relaxed);
+            progress.store(0, Ordering::Relaxed);
+            file.set_len(0).map_err(|_| unwritable())?;
+            file.seek(SeekFrom::Start(0)).map_err(|_| unwritable())?;
+        }
+        match download_one(pkg, url, is_mirror, file, progress, &make_agent) {
+            Ok(()) => return Ok(()),
+            Err(FetchError::Network(err)) if index + 1 < pkg.urls.len() => {
+                last_err = Some(err);
+                continue;
+            }
+            Err(err) => return Err(err.into_message()),
+        }
+    }
+    Err(last_err.unwrap_or_else(download_error))
+}
+
+fn download_one(
+    pkg: &Package,
+    url: &str,
+    is_mirror: bool,
+    file: &mut fs::File,
+    progress: &AtomicU64,
+    make_agent: impl Fn(bool) -> Result<ureq::AgentBuilder, String>,
+) -> Result<(), FetchError> {
+    let agent = make_agent(is_mirror)
+        .map_err(FetchError::Network)?
         .redirects(0)
-        .timeout(Duration::from_secs(600))
         .build();
-    let get = |url: &str| {
+    let get = |target: &str| {
         agent
-            .get(url)
+            .get(target)
             .set(
                 "User-Agent",
                 concat!("Daozai-macOS/", env!("CARGO_PKG_VERSION")),
             )
             .set("Accept-Encoding", "identity")
             .call()
-            .map_err(|_| download_error())
+            .map_err(|_| FetchError::Network(download_error()))
     };
-    let mut response = get(&pkg.url)?;
-    if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+    let mut response = get(url)?;
+    if !is_mirror && matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
         let location = response
             .header("Location")
             .filter(|s| allowed_redirect(s))
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| FetchError::Invalid(invalid()))?;
         response = get(location)?;
     }
     if response.status() != 200 {
-        return Err(download_error());
+        return Err(FetchError::Network(download_error()));
     }
     if response
         .header("Content-Length")
         .is_some_and(|s| s.parse().ok() != Some(pkg.size))
     {
-        return Err(invalid());
+        return Err(FetchError::Invalid(invalid()));
     }
-    copy_verified(pkg, response.into_reader(), file, progress)
+    copy_verified_typed(pkg, response.into_reader(), file, progress)
 }
 
+#[cfg(test)]
 fn copy_verified(
+    pkg: &Package,
+    reader: impl Read,
+    file: impl Write,
+    progress: &AtomicU64,
+) -> Result<(), String> {
+    copy_verified_typed(pkg, reader, file, progress).map_err(FetchError::into_message)
+}
+
+fn copy_verified_typed(
     pkg: &Package,
     mut reader: impl Read,
     mut file: impl Write,
     progress: &AtomicU64,
-) -> Result<(), String> {
+) -> Result<(), FetchError> {
     let mut buf = [0; 64 * 1024];
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut total = 0;
     loop {
-        let n = reader.read(&mut buf).map_err(|_| download_error())?;
+        let n = reader.read(&mut buf).map_err(|_| FetchError::Network(download_error()))?;
         if n == 0 {
             break;
         }
         total += n as u64;
         if total > pkg.size {
-            return Err(invalid());
+            return Err(FetchError::Invalid(invalid()));
         }
         hash.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(|_| unwritable())?;
+        file.write_all(&buf[..n]).map_err(|_| FetchError::Write(unwritable()))?;
         progress.store(total, Ordering::Relaxed);
     }
     let hex: String = hash
@@ -227,9 +339,9 @@ fn copy_verified(
         .map(|b| format!("{b:02x}"))
         .collect();
     if total != pkg.size || hex != pkg.digest {
-        return Err(invalid());
+        return Err(FetchError::Invalid(invalid()));
     }
-    file.flush().map_err(|_| unwritable())
+    file.flush().map_err(|_| FetchError::Write(unwritable()))
 }
 
 // 目录名不可预测，只删除本进程以 0700 创建的目录。挂载点未卸载时保留整个目录。
@@ -370,7 +482,7 @@ fn identity(bundle: &Path) -> Result<(u64, u64), String> {
     Ok((m.dev(), m.ino()))
 }
 
-fn prepare(pkg: &Package, received: &AtomicU64) -> Result<Prepared, String> {
+fn prepare(pkg: &Package, received: &AtomicU64, switching: &AtomicBool) -> Result<Prepared, String> {
     let exe = std::env::current_exe().map_err(|_| unwritable())?;
     let installed = exe.ancestors().nth(3).ok_or_else(unwritable)?;
     if !exe.ends_with(EXECUTABLE)
@@ -380,17 +492,18 @@ fn prepare(pkg: &Package, received: &AtomicU64) -> Result<Prepared, String> {
     {
         return Err(unwritable());
     }
-    prepare_at(pkg, received, installed, CURRENT)
+    prepare_at(pkg, received, switching, installed, CURRENT)
 }
 
 fn prepare_at(
     pkg: &Package,
     received: &AtomicU64,
+    switching: &AtomicBool,
     installed: &Path,
     current: &str,
 ) -> Result<Prepared, String> {
-    stage_update(pkg, installed, current, |file| {
-        download(pkg, file, received)
+    stage_update(pkg, installed, current, |mut file| {
+        download(pkg, &mut file, received, switching)
     })
 }
 
@@ -512,7 +625,8 @@ mod tests {
     #[test]
     fn corrupt_or_partial_payload_never_reaches_the_installer() {
         let pkg = Package {
-            url: String::new(),
+            urls: vec![],
+            source: Source::Mirror,
             version: "0.7.0".into(),
             size: 3,
             digest: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
@@ -536,6 +650,106 @@ mod tests {
         ] {
             assert!(!allowed_redirect(url));
         }
+    }
+
+    #[test]
+    fn download_falls_back_to_mirror_and_rejects_bad_mirror_digest() {
+        let serve = |status: &'static str, body: &'static [u8]| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let handle = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0; 2048];
+                    let _ = stream.read(&mut buf);
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body);
+                }
+            });
+            (url, handle)
+        };
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        // GitHub 502 -> mirror 200 valid sha256
+        let (gh_url, gh_t) = serve("502 Bad Gateway", b"");
+        let (m_url, m_t) = serve("200 OK", b"abc");
+        let pkg = Package {
+            urls: vec![gh_url, m_url],
+            source: Source::GitHub,
+            version: "0.7.0".into(),
+            size: 3,
+            digest: digest.into(),
+        };
+        let tmp = Scratch::create(&std::env::temp_dir()).unwrap();
+        let mut file = fs::File::create_new(tmp.0.join("ok.dmg")).unwrap();
+        let progress = AtomicU64::default();
+        let switching = AtomicBool::default();
+        download_with(&pkg, &mut file, &progress, &switching, |_| {
+            update_agent_builder(None, Duration::from_millis(500))
+        })
+        .unwrap();
+        gh_t.join().unwrap();
+        m_t.join().unwrap();
+        assert!(switching.load(Ordering::Relaxed));
+        assert_eq!(progress.load(Ordering::Relaxed), 3);
+        assert_eq!(fs::read(tmp.0.join("ok.dmg")).unwrap(), b"abc");
+
+        // Mirror with wrong digest -> rejected
+        let (m_bad_url, m_bad_t) = serve("200 OK", b"xyz");
+        let mirror_pkg = Package {
+            urls: vec![m_bad_url],
+            source: Source::Mirror,
+            version: "0.7.0".into(),
+            size: 3,
+            digest: digest.into(),
+        };
+        let mut bad_file = fs::File::create_new(tmp.0.join("bad.dmg")).unwrap();
+        let err = download_with(
+            &mirror_pkg,
+            &mut bad_file,
+            &AtomicU64::default(),
+            &AtomicBool::default(),
+            |_| update_agent_builder(None, Duration::from_millis(500)),
+        )
+        .unwrap_err();
+        m_bad_t.join().unwrap();
+        assert!(err.contains("校验失败"), "{err}");
+    }
+
+    #[test]
+    fn mirror_check_source_uses_only_mirror_url_and_requires_sha256_and_ed25519() {
+        let bytes = signature::Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = signature::Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+        let public = key.public_key().as_ref();
+        let name = "Daozai-0.7.0-macos-universal.dmg";
+        let digest_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let sig = STANDARD.encode(key.sign(format!("Daozai macOS\n{name}\n3\nsha256:{digest_hex}").as_bytes()));
+        let body = format!("notes\n<!-- daozai-ed25519 {name} {sig} -->");
+        let mirror_url = format!("http://www.gerbee.top:18888/mirror/Gerbeewang/xiaotang-daozai/releases/v0.7.0/{name}");
+        let github_url = format!("https://github.com/Gerbeewang/xiaotang-daozai/releases/download/v0.7.0/{name}");
+
+        // Mirror asset missing sha256 must be rejected even with a valid signature.
+        let no_sha = serde_json::json!({ "size": 3, "browser_download_url": mirror_url });
+        assert!(Package::verified_with_key(name, "0.7.0", &mirror_url, None, &no_sha, &body, Source::Mirror, public).is_none());
+
+        // Mirror asset with bad sha256 must be rejected.
+        let bad_sha = serde_json::json!({ "size": 3, "browser_download_url": mirror_url, "sha256": "00".repeat(32) });
+        assert!(Package::verified_with_key(name, "0.7.0", &mirror_url, None, &bad_sha, &body, Source::Mirror, public).is_none());
+
+        // Mirror asset with valid sha256 and signature keeps ONLY mirror URL.
+        let mirror_asset = serde_json::json!({ "size": 3, "browser_download_url": mirror_url, "sha256": digest_hex });
+        let mirror_pkg = Package::verified_with_key(name, "0.7.0", &mirror_url, None, &mirror_asset, &body, Source::Mirror, public).unwrap();
+        assert_eq!(mirror_pkg.urls, vec![mirror_url.clone()]);
+        assert_eq!(mirror_pkg.source, Source::Mirror);
+
+        // GitHub asset keeps GitHub primary and mirror fallback URLs.
+        let gh_asset = serde_json::json!({ "size": 3, "browser_download_url": github_url, "digest": format!("sha256:{digest_hex}") });
+        let gh_pkg = Package::verified_with_key(name, "0.7.0", &github_url, Some(&mirror_url), &gh_asset, &body, Source::GitHub, public).unwrap();
+        assert_eq!(gh_pkg.urls, vec![github_url, mirror_url]);
+        assert_eq!(gh_pkg.source, Source::GitHub);
     }
 
     #[test]
@@ -589,11 +803,12 @@ mod tests {
         let stage = if std::env::var_os("DAOZAI_USE_PUBLIC_RELEASE").is_some() {
             let pkg = super::super::check(&previous)
                 .unwrap()
+                .release
                 .unwrap()
                 .package
                 .unwrap();
             assert_eq!(pkg.version, CURRENT);
-            prepare_at(&pkg, &AtomicU64::default(), &installed, &previous).unwrap()
+            prepare_at(&pkg, &AtomicU64::default(), &AtomicBool::default(), &installed, &previous).unwrap()
         } else {
             let metadata: serde_json::Value =
                 serde_json::from_slice(&fs::read(home.join("metadata.json")).unwrap()).unwrap();
